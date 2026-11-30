@@ -446,7 +446,7 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 	}
 });
 
-test("真实 Pi：Google 全档位同名出站、钩子及原生预算协议保持有效", { skip: !realRuntime, timeout: 20_000 }, async () => {
+test("真实 Pi：Google 全档位按用户选择直传，不按模型 ID 或档位映射限制", { skip: !realRuntime, timeout: 20_000 }, async () => {
 	const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai");
 	const { normalizeThinkingLevelMap } = await import("../presets/thinking.ts");
 	const captured: any[] = [];
@@ -470,9 +470,9 @@ test("真实 Pi：Google 全档位同名出站、钩子及原生预算协议保�
 	let pi: any;
 	try {
 		const config = provider("google-generative-ai", `${localUrl}/v1beta`);
-		config.models[0]!.id = "gemini-4-neon";
+		config.models[0]!.id = "gpt-5";
 		config.models[0]!.contextWindow = 8192;
-		config.models[0]!.thinkingLevelMap = normalizeThinkingLevelMap(config.api, true, undefined, config.models[0]!.id);
+		config.models[0]!.thinkingLevelMap = normalizeThinkingLevelMap(true);
 		const modelsPath = await writeStateFixture({ version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
 		const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, refreshOnCreate: false, allowModelNetwork: false });
 		pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (id: string) => runtime.unregisterProvider(id) };
@@ -481,6 +481,11 @@ test("真实 Pi：Google 全档位同名出站、钩子及原生预算协议保�
 			await reconcileProvider(pi, id, { ...config, httpProxyEnabled, httpProxyUrl: localUrl });
 			const model = runtime.getModel(id, config.models[0]!.id)!;
 			assert.deepEqual(getSupportedThinkingLevels(model), ["off", ...levels]);
+			if (!httpProxyEnabled) {
+				for (const api of ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const) {
+					assert.deepEqual(getSupportedThinkingLevels({ ...model, api }), ["off", ...levels], api);
+				}
+			}
 			const off = await runtime.streamSimple(model, context as any).result();
 			assert.equal(off.stopReason, "stop", off.errorMessage);
 			assert.deepEqual(captured.at(-1).generationConfig.thinkingConfig, { thinkingBudget: 0 });
@@ -515,10 +520,10 @@ test("真实 Pi：Google 全档位同名出站、钩子及原生预算协议保�
 				assert.equal(captured.at(-1).generationConfig.maxOutputTokens, nativeCap);
 				assert.equal(captured.at(-1).generationConfig.temperature, 0.42);
 			}
-			const restricted = { ...model, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: "max" } };
-			const maxOnly = await runtime.streamSimple(restricted, context as any, { reasoning: "max" }).result();
-			assert.equal(maxOnly.stopReason, "stop", maxOnly.errorMessage);
-			assert.equal(captured.at(-1).generationConfig.thinkingConfig.thinkingLevel, "MAX");
+			const restricted = { ...model, thinkingLevelMap: { xhigh: null } };
+			const xhigh = await runtime.streamSimple(restricted, context as any, { reasoning: "xhigh" }).result();
+			assert.equal(xhigh.stopReason, "stop", xhigh.errorMessage);
+			assert.equal(captured.at(-1).generationConfig.thinkingConfig.thinkingLevel, "XHIGH");
 			const hookOverride = await runtime.streamSimple(model, context as any, {
 				reasoning: "max", onPayload(payload: any) { payload.config.thinkingConfig = { thinkingLevel: "HOOK_LEVEL" }; },
 			}).result();
@@ -541,13 +546,13 @@ test("真实 Pi：Google 全档位同名出站、钩子及原生预算协议保�
 		}
 		unregisterManagedProvider(pi, id);
 		config.models[0]!.id = "gemini-2.5-flash";
-		config.models[0]!.thinkingLevelMap = normalizeThinkingLevelMap(config.api, true, undefined, config.models[0]!.id);
+		config.models[0]!.thinkingLevelMap = normalizeThinkingLevelMap(true);
 		await reconcileProvider(pi, id, config);
-		const budgetModel = runtime.getModel(id, config.models[0]!.id)!;
-		assert.deepEqual(getSupportedThinkingLevels(budgetModel), ["off", "minimal", "low", "medium", "high"]);
-		const budget = await runtime.streamSimple(budgetModel, context as any, { reasoning: "high", thinkingBudgets: { high: 4096 } }).result();
-		assert.equal(budget.stopReason, "stop", budget.errorMessage);
-		assert.deepEqual(captured.at(-1).generationConfig.thinkingConfig, { includeThoughts: true, thinkingBudget: 4096 });
+		const legacyNamedModel = runtime.getModel(id, config.models[0]!.id)!;
+		assert.deepEqual(getSupportedThinkingLevels(legacyNamedModel), ["off", ...levels]);
+		const legacyNamedXhigh = await runtime.streamSimple(legacyNamedModel, context as any, { reasoning: "xhigh" }).result();
+		assert.equal(legacyNamedXhigh.stopReason, "stop", legacyNamedXhigh.errorMessage);
+		assert.equal(captured.at(-1).generationConfig.thinkingConfig.thinkingLevel, "XHIGH");
 	} finally {
 		if (pi) unregisterManagedProvider(pi, id);
 		await closeLocalProxyServer();

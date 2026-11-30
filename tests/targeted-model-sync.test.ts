@@ -107,7 +107,7 @@ test("Model 重命名保留原节点未知字段且不移动列表位置", () =>
 	assert.equal(next.providers.managed!.models![1]!.name, "Renamed");
 });
 
-test("Model 重命名保留自定义 thinkingLevelMap", () => {
+test("Model 重命名清除旧档位限制并恢复完整同名档位", () => {
 	const existing: StoredModel = {
 		...createModel("edited"),
 		reasoning: true,
@@ -119,16 +119,16 @@ test("Model 重命名保留自定义 thinkingLevelMap", () => {
 
 	const renamed = buildModelFromDraft(existing, draft, provider.compat);
 	assert.deepEqual(renamed.thinkingLevelMap, {
-		minimal: null,
+		minimal: "minimal",
 		low: "low",
 		medium: "medium",
-		high: "custom-high",
-		xhigh: null,
+		high: "high",
+		xhigh: "xhigh",
 		max: "max",
 	});
 });
 
-test("Google 模型读取、编辑和保存保留显式 thinkingLevelMap，仅补缺项", async () => {
+test("Google 模型读取、编辑和保存时清除旧档位限制", async () => {
 	const source: ModelsJsonDocument = {
 		providers: {
 			managed: {
@@ -140,7 +140,7 @@ test("Google 模型读取、编辑和保存保留显式 thinkingLevelMap，仅�
 	};
 	const metadata = createEmptyMetadata();
 	metadata.managedProviderIds = ["managed"];
-	const expected = { minimal: null, low: "low", medium: "medium", high: "medium", xhigh: "xhigh", max: null };
+	const expected = { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
 	const state = await buildStateDocumentFromModelsJson(source, metadata);
 	const provider = state.providers.managed!;
 	const existing = provider.models[0]!;
@@ -155,31 +155,24 @@ test("Google 模型读取、编辑和保存保留显式 thinkingLevelMap，仅�
 	assert.deepEqual(reloaded.providers.managed!.models[0]!.thinkingLevelMap, expected);
 });
 
-test("Google 等级制模型的新默认开放全档位，预算制及已存显式限制保持不变", async () => {
+test("所有 API 与模型 ID 都开放完整同名档位并忽略存量限制", async () => {
 	const { normalizeThinkingLevelMap } = await import("../presets/thinking.ts");
-	const budgetMap = { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: null, max: null };
-	const levelMap = { ...budgetMap, xhigh: "xhigh", max: "max" };
-	for (const id of ["gemini-3-pro-preview", "gemini-3.1-flash", "gemini-4-neon", "vendor/gemini-5-next", "gemini-flash-latest", "gemma-4-model"]) {
-		assert.deepEqual(normalizeThinkingLevelMap("google-generative-ai", true, undefined, id), levelMap, id);
-		assert.deepEqual(normalizeThinkingLevelMap("google-generative-ai", true, budgetMap, id), budgetMap, "不自动迁移存量限制");
-	}
-	for (const id of ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "custom-model"]) {
-		assert.deepEqual(normalizeThinkingLevelMap("google-generative-ai", true, undefined, id), budgetMap, id);
-	}
-	const source: ModelsJsonDocument = { providers: { managed: {
-		api: "google-generative-ai", baseUrl: "https://gateway.invalid/v1beta",
-		models: [{ ...createModel("gemini-4-neon"), reasoning: true }],
-	} } };
+	const expected = { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
 	const metadata = createEmptyMetadata();
 	metadata.managedProviderIds = ["managed"];
-	const state = await buildStateDocumentFromModelsJson(source, metadata);
-	const provider = state.providers.managed!;
-	const draft = createModelDraftFromStoredModel("managed", provider, provider.models[0]!);
-	provider.models[0] = buildModelFromDraft(provider.models[0], draft, provider.compat);
-	const saved = buildModelsDocumentWithSynchronizedModel(state, source, "managed", draft.modelId);
-	assert.deepEqual(saved.providers.managed!.models![0]!.thinkingLevelMap, levelMap);
-	const reloaded = await buildStateDocumentFromModelsJson(saved, metadata);
-	assert.deepEqual(reloaded.providers.managed!.models[0]!.thinkingLevelMap, levelMap);
+	const apiKinds = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
+	for (const api of apiKinds) {
+		const baseUrl = api === "google-generative-ai" ? "https://gateway.invalid/v1beta" : "https://gateway.invalid/v1";
+		for (const id of ["gpt-5", "gemini-2.5-flash", "custom-model"]) {
+			const source: ModelsJsonDocument = { providers: { managed: {
+				api, baseUrl,
+				models: [{ ...createModel(id), reasoning: true, thinkingLevelMap: { minimal: null, high: "medium", xhigh: null, max: null } }],
+			} } };
+			const state = await buildStateDocumentFromModelsJson(source, metadata);
+			assert.deepEqual(state.providers.managed!.models[0]!.thinkingLevelMap, expected, `${api}/${id}`);
+		}
+	}
+	assert.equal(normalizeThinkingLevelMap(false), undefined);
 });
 
 test("Model 删除只删除目标节点，最后一个 Model 删除时才移除 Provider", () => {

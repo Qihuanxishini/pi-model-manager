@@ -335,7 +335,7 @@ function stripLegacyModelHeaderProfile(model: StoredModel): StoredModel {
 	return rest;
 }
 
-function keepModelFieldsSupportedByApi(model: StoredModel, providerApi: ApiKind, providerApiChanged: boolean): StoredModel {
+function keepModelFieldsSupportedByApi(model: StoredModel, providerApi: ApiKind): StoredModel {
 	const normalized = stripLegacyModelHeaderProfile(model);
 	const effectiveApi = isApiKind(normalized.api) ? normalized.api : providerApi;
 	const next = effectiveApi === "openai-responses"
@@ -344,12 +344,7 @@ function keepModelFieldsSupportedByApi(model: StoredModel, providerApi: ApiKind,
 			const { openAIServiceTier: _openAIServiceTier, ...rest } = normalized;
 			return rest;
 		})();
-	const thinkingLevelMap = normalizeThinkingLevelMap(
-		effectiveApi,
-		next.reasoning,
-		providerApiChanged && !normalized.api ? undefined : next.thinkingLevelMap,
-		next.id,
-	);
+	const thinkingLevelMap = normalizeThinkingLevelMap(next.reasoning);
 	if (thinkingLevelMap) next.thinkingLevelMap = thinkingLevelMap;
 	else delete next.thinkingLevelMap;
 	return next;
@@ -369,7 +364,7 @@ function buildProviderFromDraft(
 		authHeader: draft.authHeader,
 		clientHeaderProfile: draft.clientHeaderProfile,
 		models: (current?.models ?? []).map((model) => {
-			const nextModel = keepModelFieldsSupportedByApi(model, draft.api, apiChanged);
+			const nextModel = keepModelFieldsSupportedByApi(model, draft.api);
 			if (current && !current.managed && (model.baseUrl
 				|| (!apiChanged && draft.baseUrl === fromNativeBaseUrl(current.api, current.baseUrl)))) {
 				const api = model.api ?? current.api;
@@ -427,8 +422,7 @@ export function buildModelFromDraft(
 	const reasoning = draft.reasoningMode === "enabled";
 	const compat: CompatSettings = cloneJson(existing?.compat) ?? {};
 	const effectiveApi = isApiKind(existing?.api) ? existing.api : draft.api;
-	const storedThinkingLevelMap = cloneJson(existing?.thinkingLevelMap);
-	const thinkingLevelMap = normalizeThinkingLevelMap(effectiveApi, reasoning, storedThinkingLevelMap, modelId);
+	const thinkingLevelMap = normalizeThinkingLevelMap(reasoning);
 
 	const next: StoredModel = {
 		id: modelId,

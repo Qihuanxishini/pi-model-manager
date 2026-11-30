@@ -5,7 +5,6 @@ import { isObjectRecord } from "./common.ts";
 import { getClaudeCodeSessionId } from "./claude-code-compat.ts";
 import { applyCodexRequestHeaders } from "./codex-compat.ts";
 import { mergeModelRequestHeaders, resolveClientHeaderProfile } from "./presets/client-headers.ts";
-import { usesGoogleThinkingLevel } from "./presets/thinking.ts";
 import { t } from "./i18n.ts";
 import { getProviderHttpProxyUrl, openTemporaryLocalProxyRoute } from "./local-proxy-service.ts";
 import { appendUrlPath, resolveRuntimeBaseUrl, validateRequestBaseUrl } from "./runtime-base-url.ts";
@@ -112,10 +111,8 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 		// [喵喵喵]: models.json 会叠加在动态 provider 之上；还原用户侧 API 根地址，不能让原生持久化形式参与路径拼接。
 		let upstreamModel = { ...model, baseUrl: endpoint.baseUrl };
 		if (model.api === "google-generative-ai") {
-			if (simple && model.reasoning && options.reasoning && usesGoogleThinkingLevel(model.id)
-				&& model.thinkingLevelMap?.[options.reasoning] !== null) {
+			if (simple && model.reasoning && options.reasoning) {
 				const level = options.reasoning;
-				const mappedLevel = model.thinkingLevelMap?.[level] ?? level;
 				const originalOptions = options;
 				const restoreModel = (requestModel: typeof model) => ({
 					...requestModel,
@@ -136,7 +133,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 						if (!isObjectRecord(payload) || !isObjectRecord(payload.config)) {
 							throw new Error("Google request payload is missing its config object");
 						}
-						payload.config.thinkingConfig = { includeThoughts: true, thinkingLevel: mappedLevel.toUpperCase() };
+						payload.config.thinkingConfig = { includeThoughts: true, thinkingLevel: level.toUpperCase() };
 						// [喵喵喵]: 先提供最终档位，再调用原有钩子；钩子的替换、修改和拒绝都保留。
 						return originalOptions.onPayload?.(payload, restoreModel(requestModel));
 					},

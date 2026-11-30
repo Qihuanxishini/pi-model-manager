@@ -38,7 +38,6 @@ import type {
 	StateDocument,
 	StoredModel,
 	StoredProvider,
-	ThinkingLevelMap,
 	TokenCost,
 	TokenCostTier,
 } from "./types.ts";
@@ -163,8 +162,7 @@ function buildStoredModelFromModelsJson(
 	if (modelBaseUrl !== providerBaseUrl) stored.baseUrl = modelBaseUrl;
 	if (nativeHeaders) stored.headers = nativeHeaders;
 	if (model.name) stored.name = model.name;
-	const storedThinkingLevelMap = model.thinkingLevelMap ? cloneJson(model.thinkingLevelMap) as ThinkingLevelMap : undefined;
-	const thinkingLevelMap = normalizeThinkingLevelMap(effectiveApi, stored.reasoning, storedThinkingLevelMap, stored.id);
+	const thinkingLevelMap = normalizeThinkingLevelMap(stored.reasoning);
 	if (thinkingLevelMap) stored.thinkingLevelMap = thinkingLevelMap;
 	if (modelCompat) stored.compat = modelCompat;
 	if (effectiveApi === "openai-responses" && modelMetadata?.openAIServiceTier) {
