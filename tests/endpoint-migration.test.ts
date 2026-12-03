@@ -10,7 +10,7 @@ const { STATE_DIR, STATE_PATH, serializeMetadataState } = await import("../state
 const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
 const { readState, buildStateDocumentFromModelsJson } = await import("../state-store.ts");
 const { buildSynchronizedModelsDocument } = await import("../models-json-sync.ts");
-const { migrateManagedEndpointConfiguration, persistManagedConfiguration } = await import("../configuration-persistence.ts");
+const { migrateManagedConfiguration, persistManagedConfiguration } = await import("../configuration-persistence.ts");
 const { createProviderDraftFromStored, upsertProviderInDocument } = await import("../state-document.ts");
 const { appendUrlPath, resolveRuntimeBaseUrl } = await import("../runtime-base-url.ts");
 
@@ -44,7 +44,7 @@ function fixture() {
 	return { models, metadata };
 }
 
-test("旧 Anthropic 路径、独立端点和混合协议在 v5 迁移后保真，且备份完整、迁移幂等", async () => {
+test("旧 Anthropic 路径、独立端点和混合协议在迁移后保真，且备份完整、迁移幂等", async () => {
 	const { models, metadata } = fixture();
 	const modelsSource = json(models);
 	const metadataSource = json(metadata);
@@ -57,7 +57,7 @@ test("旧 Anthropic 路径、独立端点和混合协议在 v5 迁移后保真�
 	assert.equal(before.providers.mixed!.models[1]!.baseUrl, "https://gateway.test/gateway/v1/v1");
 	assert.equal(before.providers.external!.managed, false);
 
-	assert.equal(await migrateManagedEndpointConfiguration(), true);
+	assert.equal(await migrateManagedConfiguration(), true);
 	const afterState = await readState();
 	assert.deepEqual(afterState, before);
 	const savedSource = await readFile(MODELS_JSON_PATH, "utf8");
@@ -70,18 +70,18 @@ test("旧 Anthropic 路径、独立端点和混合协议在 v5 迁移后保真�
 	assert.equal(saved.providers.anthropic.models[1].modelExtension, 2);
 	assert.equal(saved.rootExtension, "preserve");
 	const savedMetadata = await readFile(STATE_PATH, "utf8");
-	assert.equal(JSON.parse(savedMetadata).version, 5);
-	const backups = (await readdir(STATE_DIR)).filter((name) => name.startsWith("base-url-v5-"));
+	assert.equal(JSON.parse(savedMetadata).version, 6);
+	const backups = (await readdir(STATE_DIR)).filter((name) => name.startsWith("configuration-v6-"));
 	assert.equal(backups.length, 1);
 	const backup = JSON.parse(await readFile(join(STATE_DIR, backups[0]!), "utf8"));
 	assert.equal(backup.modelsJson.oldSource, modelsSource);
 	assert.equal(backup.metadataState.oldSource, metadataSource);
-	assert.equal(await migrateManagedEndpointConfiguration(), false);
+	assert.equal(await migrateManagedConfiguration(), false);
 	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), savedSource);
 	assert.equal(await readFile(STATE_PATH, "utf8"), savedMetadata);
 });
 
-test("任意局部保存也先升级旧地址表示，再以同一事务写入 v5 元数据", async () => {
+test("任意局部保存也先升级旧地址表示，再以同一事务写入当前元数据", async () => {
 	const { models, metadata } = fixture();
 	await writeFile(MODELS_JSON_PATH, json(models));
 	await writeFile(STATE_PATH, json(metadata));
@@ -92,7 +92,7 @@ test("任意局部保存也先升级旧地址表示，再以同一事务写入 v
 		return { document, changedProviderIds: [], removedProviderIds: [] };
 	});
 	assert.deepEqual((await readState()).providers, before.providers);
-	assert.equal(JSON.parse(await readFile(STATE_PATH, "utf8")).version, 5);
+	assert.equal(JSON.parse(await readFile(STATE_PATH, "utf8")).version, 6);
 });
 
 function createState(baseUrl: string): StateDocument {
@@ -100,7 +100,7 @@ function createState(baseUrl: string): StateDocument {
 		name: "Managed", api: "anthropic-messages", baseUrl, managed: true, clientHeaderProfile: "disabled",
 		models: [{ id: "claude", reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 16000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
 	};
-	return { version: 2, managedProviderIds: ["managed"], providers: { managed: provider }, requestHeaderProfiles: {}, clientHeaderCaptures: {} };
+	return { version: 2, managedProviderIds: ["managed"], providers: { managed: provider }, requestHeaderProfiles: {} };
 }
 
 test("Anthropic API 根地址读写往返保真，标准路径原生可用，自定义路径仅增加内部标记", async () => {
@@ -159,7 +159,6 @@ test("fromNativeBaseUrl 与 switchProviderDraftApiPreset 在非法 URL 下安全
 		customClientHeaders: {},
 		httpProxyEnabled: false,
 		httpProxyUrl: "",
-		selectedIndex: 0,
 	};
 	switchProviderDraftApiPreset(brokenDraft, "anthropic-messages");
 	assert.equal(brokenDraft.api, "anthropic-messages");

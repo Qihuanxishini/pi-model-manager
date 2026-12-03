@@ -63,7 +63,6 @@ test("v2 Metadata 迁移会从已有 Provider Metadata 推断受管理集合", a
 		providers: { external: { clientHeaderProfile: "disabled" } },
 		models: {},
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	}, null, 2)}\n`, "utf8");
 	const snapshot = await readMetadataStateSnapshot();
 	assert.deepEqual(snapshot.metadata.managedProviderIds, ["external"]);
@@ -98,7 +97,6 @@ test("v2 Metadata 也会从 Model Metadata 键恢复 Provider 所有权", async 
 		providers: {},
 		models: { "external/external-model": { openAIServiceTier: "priority" } },
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	}, null, 2)}\n`, "utf8");
 	const snapshot = await readMetadataStateSnapshot();
 	assert.deepEqual(snapshot.metadata.managedProviderIds, ["external"]);
@@ -125,13 +123,11 @@ test("请求头 Profile 重命名只传播到受管理 Provider", () => {
 		requestHeaderProfiles: {
 			"old-profile": { name: "Old", headers: { "x-client": "one" } },
 		},
-		clientHeaderCaptures: {},
 	};
 	const renamed = upsertRequestHeaderProfileInDocument(state, "old-profile", {
 		profileId: "new-profile",
 		profileName: "New",
 		headers: { "x-client": "two" },
-		selectedIndex: 0,
 	});
 
 	assert.equal(renamed.providers.managed!.requestHeaderProfileId, "new-profile");
@@ -144,7 +140,6 @@ test("显式保存 Provider 会记录所有权", () => {
 		providers: {},
 		managedProviderIds: [],
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	};
 	const draft = createProviderDraft();
 	draft.providerId = "managed";
@@ -169,7 +164,6 @@ test("Chat 协议兼容仅在兼容模式覆盖 supportsDeveloperRole 并保留�
 		},
 		managedProviderIds: ["gateway"],
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	};
 	const compatibleDraft = createProviderDraftFromStored("gateway", state.providers.gateway);
 	assert.equal(compatibleDraft.openAIChatCompatibilityMode, "compatible");
@@ -199,7 +193,6 @@ test("Responses 流结束兼容只写入插件 Metadata 并可恢复", async () 
 		},
 		managedProviderIds: ["gateway"],
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	};
 	const serialized = JSON.parse(serializeMetadataState(state));
 	assert.equal(serialized.providers.gateway.openAIResponsesStreamCompletionMode, "terminal-event");

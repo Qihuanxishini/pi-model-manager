@@ -9,8 +9,8 @@
 //   - builtInProviderIds 由调用方传入，校验“接入 ID 不与 pi 内置 id 冲突”
 //     （由调用方从 catalog 边界传入，避免本纯函数模块依赖 Pi 运行时 API）
 
+import { validateHeaderName, validateHeaderValue } from "node:http";
 import { cloneJson, cloneStringRecord, hasStringRecordEntries, trimOrFallback } from "./common.ts";
-import { mergeCompatSettings } from "./compat-settings.ts";
 import {
 	getConfigValueEnvVarNames,
 	getSingleConfigValueEnvVarName,
@@ -93,7 +93,6 @@ export function createProviderDraft(api: ApiKind = "openai-responses"): Provider
 		httpProxyUrl: DEFAULT_PROVIDER_HTTP_PROXY_URL,
 		openAIResponsesStreamCompletionMode: "standard",
 		openAIResponsesAutoRecoveryEnabled: false,
-		selectedIndex: 0,
 	};
 }
 
@@ -115,7 +114,6 @@ export function createProviderDraftFromStored(providerId: string, stored: Stored
 		httpProxyUrl: stored.httpProxyUrl?.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL,
 		openAIResponsesStreamCompletionMode: stored.openAIResponsesStreamCompletionMode ?? "standard",
 		openAIResponsesAutoRecoveryEnabled: stored.openAIResponsesAutoRecoveryEnabled ?? false,
-		selectedIndex: 0,
 	};
 }
 
@@ -123,7 +121,6 @@ function createModelDraftFromProvider(providerDraft: ProviderDraft, providerMana
 	const preset = findPresetForApi(providerDraft.api);
 	return {
 		providerId: providerDraft.providerId,
-		providerName: providerDraft.providerName,
 		providerManaged,
 		api: providerDraft.api,
 		baseUrl: providerDraft.baseUrl,
@@ -144,7 +141,6 @@ function createModelDraftFromProvider(providerDraft: ProviderDraft, providerMana
 		contextWindow: preset.contextWindow,
 		maxTokens: preset.maxTokens,
 		openAIServiceTier: undefined,
-		selectedIndex: 0,
 	};
 }
 
@@ -152,7 +148,6 @@ export function createModelDraftForStoredProvider(providerId: string, stored: St
 	return {
 		...createModelDraftFromProvider(createProviderDraftFromStored(providerId, stored), stored.managed),
 		providerHeaders: cloneStringRecord(stored.headers),
-		compat: cloneJson(stored.compat),
 	};
 }
 
@@ -170,11 +165,9 @@ export function createModelDraftFromStoredModel(
 		|| (modelAdaptiveOverride === undefined && stored.compat?.forceAdaptiveThinking === true);
 	return {
 		providerId,
-		providerName: stored.name ?? (providerId.replace(/^custom-/, "") || preset.defaultProviderName),
 		providerManaged: stored.managed,
 		providerHeaders: cloneStringRecord(stored.headers),
 		modelHeaders: cloneStringRecord(model.headers),
-		compat: mergeCompatSettings(stored.compat, model.compat),
 		api: effectiveApi,
 		baseUrl: stored.managed
 			? model.baseUrl ?? stored.baseUrl
@@ -197,7 +190,6 @@ export function createModelDraftFromStoredModel(
 		contextWindow: model.contextWindow ?? preset.contextWindow,
 		maxTokens: model.maxTokens ?? preset.maxTokens,
 		openAIServiceTier: effectiveApi === "openai-responses" ? model.openAIServiceTier : undefined,
-		selectedIndex: 0,
 	};
 }
 
@@ -487,7 +479,6 @@ export function createRequestHeaderProfileDraft(existingIds?: Iterable<string>):
 		profileId,
 		profileName: t("自定义请求头"),
 		headers: {},
-		selectedIndex: 0,
 	};
 }
 
@@ -499,19 +490,31 @@ export function createRequestHeaderProfileDraftFromStored(
 		profileId,
 		profileName: profile.name,
 		headers: cloneStringRecord(profile.headers),
-		selectedIndex: 0,
 	};
 }
 
 
-export function countModelsUsingRequestHeaderProfile(document: StateDocument, profileId: string): number {
-	let count = 0;
-	for (const provider of Object.values(document.providers)) {
-		if (provider.clientHeaderProfile === "custom" && provider.requestHeaderProfileId === profileId) {
-			count += provider.models.length;
-		}
+export function findRequestHeaderProfileProviders(document: StateDocument, profileId: string): string[] {
+	return Object.entries(document.providers)
+		.filter(([, provider]) => provider.managed && (provider.requestHeaderProfileId === profileId
+			|| provider.models.some((model) => model.requestHeaderProfileId === profileId)))
+		.map(([id]) => id);
+}
+
+export function validateRequestHeaders(headers: Record<string, string>): string[] {
+	const errors: string[] = [];
+	const names = new Set<string>();
+	for (const [name, value] of Object.entries(headers)) {
+		if (names.has(name.toLowerCase())) errors.push(t("请求头名称重复（不区分大小写）：{name}", { name }));
+		names.add(name.toLowerCase());
+		try { validateHeaderName(name); }
+		catch { errors.push(t("请求头名称无效：{name}", { name })); }
+		try { validateHeaderValue(name, value); }
+		catch { errors.push(t("请求头值包含 HTTP 不支持的字符：{name}", { name })); }
 	}
-	return count;
+	const sensitiveHeaders = Object.keys(headers).filter(isSensitiveHeaderName);
+	if (sensitiveHeaders.length) errors.push(t("请求头包含会明文落盘的敏感字段：{headers}（请改用 provider API key / 环境变量 / !command）", { headers: joinLocalizedList(sensitiveHeaders) }));
+	return errors;
 }
 
 export function validateRequestHeaderProfileDraft(
@@ -529,10 +532,7 @@ export function validateRequestHeaderProfileDraft(
 	}
 	if (!draft.profileName.trim()) errors.push(t("请求头名称不能为空"));
 	if (!hasStringRecordEntries(draft.headers)) errors.push(t("请求头至少需要 1 项"));
-	const sensitiveHeaders = Object.keys(draft.headers).filter(isSensitiveHeaderName);
-	if (sensitiveHeaders.length > 0) {
-		errors.push(t("请求头包含会明文落盘的敏感字段：{headers}（请改用 provider API key / 环境变量 / !command）", { headers: joinLocalizedList(sensitiveHeaders) }));
-	}
+	errors.push(...validateRequestHeaders(draft.headers));
 	return errors;
 }
 

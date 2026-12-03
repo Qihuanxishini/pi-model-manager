@@ -1,0 +1,385 @@
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { getBuiltinProviderIds } from "../builtin-model-catalog.ts";
+import { formatUnknownError } from "../common.ts";
+import { getUiLanguage, setUiLanguage, t } from "../i18n.ts";
+import { writeUiLanguage } from "../ui-language-settings.ts";
+import { deleteModelConfiguration, deleteProviderConfiguration, saveModelConfiguration, saveProviderConfiguration } from "../model-mutations.ts";
+import { deleteRequestHeaderProfileConfiguration, saveRequestHeaderProfileConfiguration } from "../header-profile-mutations.ts";
+import { ANTIGRAVITY_CLI_CLIENT_HEADERS, CODEX_CLI_CLIENT_HEADERS, CLAUDE_CODE_CLIENT_HEADERS } from "../presets/builtin-client-headers.ts";
+import { getClientHeaderProfileLabel, resolveClientHeaderProfile, resolveProviderCustomHeaders } from "../presets/client-headers.ts";
+import { findRequestHeaderProfileProviders, createModelDraftForStoredProvider, createModelDraftFromStoredModel, createProviderDraft, createProviderDraftFromStored, createRequestHeaderProfileDraft, createRequestHeaderProfileDraftFromStored, getProviderChangeWarnings, getProviderDisplayName, getAuthStatusText, validateProviderDraft, validateModelDraft, validateRequestHeaderProfileDraft } from "../state-document.ts";
+import { readState } from "../state-store.ts";
+import type { BuiltInClientHeaderProfileId, ConfigurationChangeResult, StateDocument, ProviderDraft, ModelDraft, RequestHeaderProfileDraft } from "../types.ts";
+import { modelFields, providerFields } from "./workbench-fields.ts";
+import { headerFields, headerJsonField, NEW_HEADER_ROW } from "./workbench-headers.ts";
+import { ModelManagerWindow } from "./workbench-window.ts";
+import { ui, type WorkbenchPage, type WorkbenchView } from "./workbench-types.ts";
+import { formatApiShort, formatModelListHeader, formatModelListRow, formatModelSummaryLine, formatProviderListHeader, formatProviderListRow, formatProviderSummaryLine, formatProviderEndpointLine, getModelColumnWidths, formatHeaderProfileListHeader, formatHeaderProfileListRow } from "./ui-helpers.ts";
+import { fetchModelIds } from "./model-list-fetch.ts";
+import { sortModelIdsForSearch } from "./model-search.ts";
+
+const BUILTIN_HEADERS = { "claude-code": CLAUDE_CODE_CLIENT_HEADERS, "codex-cli": CODEX_CLI_CLIENT_HEADERS, "antigravity-cli": ANTIGRAVITY_CLI_CLIENT_HEADERS };
+
+type Edit =
+	| { kind: "provider"; draft: ProviderDraft; originalId?: string; baseline: string; keyVisible: boolean }
+	| { kind: "model"; draft: ModelDraft; originalId?: string; baseline: string }
+	| { kind: "header"; draft: RequestHeaderProfileDraft; originalId?: string; baseline: string };
+
+class WorkbenchController {
+	window!: ModelManagerWindow;
+	private section: "providers" | "models" | "headers" = "providers";
+	private providerId = "";
+	private edit?: Edit;
+	private builtinHeader?: BuiltInClientHeaderProfileId;
+	private profileUsage = new Map<string, string[]>();
+	private pi: ExtensionAPI;
+	private ctx: ExtensionCommandContext;
+	private state: StateDocument;
+	private builtins: ReadonlySet<string>;
+
+	constructor(pi: ExtensionAPI, ctx: ExtensionCommandContext, state: StateDocument, builtins: ReadonlySet<string>) {
+		this.pi = pi; this.ctx = ctx; this.state = state; this.builtins = builtins;
+		this.countProfileUsage();
+	}
+
+	private countProfileUsage(): void {
+		this.profileUsage = new Map(Object.keys(this.state.requestHeaderProfiles).map((id) => [id, findRequestHeaderProfileProviders(this.state, id)]));
+		for (const id of Object.keys(BUILTIN_HEADERS)) {
+			this.profileUsage.set(`builtin:${id}`, Object.entries(this.state.providers).filter(([, provider]) => provider.managed
+				&& (provider.models.length ? provider.models.map((model) => model.api ?? provider.api) : [provider.api])
+					.some((api) => resolveClientHeaderProfile(provider.clientHeaderProfile, api as ProviderDraft["api"]) === id)).map(([providerId]) => providerId));
+		}
+	}
+	private providerIds(): string[] { return Object.keys(this.state.providers).filter((id) => !this.builtins.has(id)).sort((a, b) => a.localeCompare(b)); }
+	private dirty(): boolean { return !!this.edit && JSON.stringify(this.edit.draft) !== this.edit.baseline; }
+	private markBaseline(): void { if (this.edit) this.edit.baseline = JSON.stringify(this.edit.draft); }
+
+	private async refreshState(): Promise<void> {
+		this.state = await readState();
+		this.countProfileUsage();
+		if (this.section === "models" && !this.state.providers[this.providerId]) this.section = "providers";
+	}
+
+	private async leave(action: () => void | Promise<void>): Promise<void> {
+		if (this.dirty()) {
+			const choice = await this.window.choose(ui("有未保存的修改", "Unsaved changes"), [
+				{ id: "continue", label: ui("继续编辑", "Keep editing") },
+				{ id: "save", label: ui("保存并继续", "Save and continue") },
+				{ id: "discard", label: ui("放弃修改", "Discard changes") },
+			]);
+			if (choice === undefined || choice === "continue") return;
+			if (choice === "save" && !await this.save()) return;
+		}
+		if (this.window.disposed) return;
+		await this.refreshState();
+		this.edit = undefined;
+		await action();
+	}
+
+	private async enterProvider(id: string): Promise<void> {
+		await this.refreshState();
+		if (!this.state.providers[id]) throw new Error(t("接入配置已不存在：{providerId}", { providerId: id }));
+		this.providerId = id;
+		this.section = "models";
+		this.window.focusContent();
+	}
+
+	private openProvider(): void {
+		const provider = this.state.providers[this.providerId];
+		if (!provider) return;
+		this.edit = { kind: "provider", draft: createProviderDraftFromStored(this.providerId, provider), originalId: this.providerId, baseline: "", keyVisible: false };
+		this.markBaseline();
+		this.window.focusContent();
+	}
+
+	private createProvider(): void {
+		const draft = createProviderDraft(); draft.providerName = "";
+		this.edit = { kind: "provider", draft, baseline: "", keyVisible: false };
+		this.markBaseline();
+		this.window.focusContent("providerId");
+	}
+
+	private async openModel(id?: string): Promise<void> {
+		await this.leave(async () => {
+			const provider = this.state.providers[this.providerId];
+			if (!provider) throw new Error(t("接入配置已不存在：{providerId}", { providerId: this.providerId }));
+			const model = provider.models.find((model) => model.id === id);
+			if (id && !model) throw new Error(t("模型不存在：{fullId}", { fullId: `${this.providerId}/${id}` }));
+			const draft = model ? createModelDraftFromStoredModel(this.providerId, provider, model) : createModelDraftForStoredProvider(this.providerId, provider);
+			this.section = "models";
+			this.edit = { kind: "model", draft, originalId: model?.id, baseline: "" };
+			this.markBaseline(); this.window.focusContent("modelId");
+			if (!model) await this.discover(draft);
+		});
+	}
+
+	private openHeader(id?: string): void {
+		const profile = id ? this.state.requestHeaderProfiles[id] : undefined;
+		if (id && !profile) throw new Error(ui("请求头已不存在：", "Header profile no longer exists: ") + id);
+		this.edit = { kind: "header", draft: profile ? createRequestHeaderProfileDraftFromStored(id!, profile) : createRequestHeaderProfileDraft(Object.keys(this.state.requestHeaderProfiles)), originalId: profile ? id : undefined, baseline: "" };
+		this.markBaseline(); this.window.focusContent("profileName");
+		if (!profile) this.window.editRow(this.view().page.rows.find((row) => row.id === "profileName"));
+	}
+
+	private async discover(draft: ModelDraft): Promise<void> {
+		const controller = new AbortController();
+		const outcome = await this.window.wait(ui("正在拉取模型列表，最多 10 秒…", "Fetching models, up to 10 seconds…"), () => fetchModelIds({
+			...draft,
+			customClientHeaders: draft.clientHeaderProfile === "custom" ? resolveProviderCustomHeaders(draft, this.state.requestHeaderProfiles) : {},
+		}, controller.signal), () => controller.abort());
+		if (this.window.disposed || outcome.status === "cancelled") return;
+		if (outcome.status === "failed") { this.window.notify(t("拉取失败：{error}", { error: outcome.message }), true); return; }
+		if (!outcome.modelIds.length) { this.window.notify(t("上游返回空列表")); return; }
+		const id = await this.window.choose(t("上游模型列表"), outcome.modelIds.map((id) => ({ id, label: id })), draft.modelId, { searchable: true, rank: sortModelIdsForSearch });
+		if (id !== undefined) draft.modelId = id.trim();
+	}
+
+	private copyBuiltinHeader(id: BuiltInClientHeaderProfileId): void {
+		const draft = createRequestHeaderProfileDraft(Object.keys(this.state.requestHeaderProfiles));
+		this.edit = { kind: "header", draft, baseline: JSON.stringify(draft) };
+		draft.profileName = getClientHeaderProfileLabel(id);
+		draft.headers = { ...BUILTIN_HEADERS[id] };
+		this.builtinHeader = undefined;
+		this.window.focusContent("profileName");
+	}
+
+	private builtinHeaderPage(id: BuiltInClientHeaderProfileId): WorkbenchPage {
+		const page = this.basePage();
+		page.id = `builtin-header:${id}`;
+		page.title = `${getClientHeaderProfileLabel(id)} · ${ui("内置 · 只读", "Built-in · Read-only")}`;
+		page.summary = ui("直接使用插件定义，随插件更新；按 C 复制后自定义。", "Uses plugin definitions and follows updates; press C to customize a copy.");
+		page.searchable = true;
+		page.rows = Object.entries(BUILTIN_HEADERS[id]).map(([name, value]) => ({ id: name, label: name, value, description: `${name}\n${value}` }));
+		page.actions = [{ key: "c", label: ui("复制为自定义", "Copy to custom"), run: () => this.copyBuiltinHeader(id) }];
+		return page;
+	}
+
+	private async template(draft: RequestHeaderProfileDraft): Promise<void> {
+		const choice = await this.window.choose(t("快速模板"), [
+			{ id: "codex-cli", label: "Codex", description: t("OpenAI 兼容端点使用的 Codex Rust CLI 请求头。") },
+			{ id: "claude-code", label: "ClaudeCode", description: t("Anthropic 兼容端点常用的 ClaudeCode 请求头。") },
+			{ id: "antigravity-cli", label: "Antigravity CLI", description: ui("Gemini 接入默认使用的 Antigravity CLI 身份请求头。", "Default Antigravity CLI identity headers for Gemini providers.") },
+			{ id: "empty", label: t("清空"), description: t("清空当前请求头，重新手动填写。") },
+		]);
+		if (!choice) return;
+		if (Object.keys(draft.headers).length && !await this.window.confirm(t("快速模板"), ui("将替换草稿中的全部请求头。", "Replace all headers in this draft?"))) return;
+		draft.headers = { ...(choice === "empty" ? {} : BUILTIN_HEADERS[choice as BuiltInClientHeaderProfileId]) };
+	}
+
+	private validate(errors: string[], field: string): boolean {
+		if (!errors.length) return true;
+		this.window.focusContent(field);
+		this.window.notify(errors.join(" · "), true);
+		return false;
+	}
+
+	private applyChange(result: ConfigurationChangeResult): void {
+		this.state = result.document;
+		this.countProfileUsage();
+		if (this.section === "models" && !this.state.providers[this.providerId]) this.section = "providers";
+		this.window.notify([...result.messages, ...result.warnings].join("\n"), result.warnings.length > 0);
+	}
+	private async save(): Promise<boolean> {
+		const edit = this.edit;
+		if (!edit || this.window.disposed) return false;
+		const previousPageId = this.view().page.id;
+		try {
+			const latest = await readState();
+			if (this.window.disposed) return false;
+			if (edit.kind === "provider") {
+				if (!this.validate(validateProviderDraft(edit.draft, latest, this.builtins, edit.originalId), "providerId")) return false;
+				const warnings = edit.originalId ? getProviderChangeWarnings(latest.providers[edit.originalId], edit.draft) : [];
+				if (warnings.length && !await this.window.confirm(t("请确认改动"), warnings.join("\n"))) return false;
+				if (this.window.disposed) return false;
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveProviderConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)));
+				edit.originalId = edit.draft.providerId;
+				this.providerId = edit.draft.providerId;
+				this.window.selectRow("providers", this.providerId);
+			} else if (edit.kind === "model") {
+				if (!this.validate(validateModelDraft(edit.draft, latest, edit.originalId), "modelId")) return false;
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveModelConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)));
+				edit.originalId = edit.draft.modelId.trim();
+				edit.draft.modelId = edit.originalId;
+				this.window.selectRow(`models:${this.providerId}`, edit.originalId);
+			} else {
+				if (!this.validate(validateRequestHeaderProfileDraft(edit.draft, latest, edit.originalId), NEW_HEADER_ROW)) return false;
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveRequestHeaderProfileConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)));
+				edit.originalId = edit.draft.profileId.trim();
+				edit.draft.profileId = edit.originalId;
+				this.window.selectRow("headers", edit.originalId);
+			}
+			this.markBaseline();
+			this.window.preservePageState(previousPageId);
+		} catch (error) { this.window.notify(t("保存失败：{error}", { error: formatUnknownError(error) }), true); return false; }
+		return true;
+	}
+
+	private async removeProvider(id: string): Promise<void> {
+		await this.refreshState();
+		const provider = this.state.providers[id];
+		if (!provider) return;
+		if (!await this.window.confirm(t("删除接入 {providerId}", { providerId: id }), t("将删除 {name} 下全部 {count} 个模型。", { name: getProviderDisplayName(id, provider), count: provider.models.length }))) return;
+		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteProviderConfiguration(this.pi, this.ctx, id)));
+	}
+
+	private async removeModel(id: string): Promise<void> {
+		const providerId = this.providerId;
+		await this.refreshState();
+		const provider = this.state.providers[providerId];
+		if (!provider?.models.some((model) => model.id === id)) throw new Error(t("模型不存在：{fullId}", { fullId: `${providerId}/${id}` }));
+		if (!await this.window.confirm(t("删除模型 {fullId}", { fullId: `${providerId}/${id}` }), ui("只删除该模型，接入及连接配置保留。", "Only this model is deleted; the provider and connection settings are kept."))) return;
+		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteModelConfiguration(this.pi, this.ctx, providerId, id)));
+	}
+
+	private async removeHeader(id: string): Promise<void> {
+		await this.refreshState();
+		if (!this.state.requestHeaderProfiles[id]) throw new Error(ui("请求头已不存在：", "Header profile no longer exists: ") + id);
+		const providers = this.profileUsage.get(id) ?? [];
+		if (!await this.window.confirm(t("删除请求头 {profileId}", { profileId: id }), ui(`${providers.length} 个接入会改回“自动推荐”。`, `${providers.length} providers will revert to automatic headers.`) + (providers.length ? `\n${providers.join(" · ")}` : ""))) return;
+		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteRequestHeaderProfileConfiguration(this.pi, this.ctx, id)));
+	}
+
+	private async back(): Promise<void> {
+		if (this.builtinHeader) { this.builtinHeader = undefined; this.window.focusContent(); }
+		else if (this.edit) await this.leave(() => this.window.focusContent());
+		else if (this.section !== "providers") { this.section = "providers"; this.window.focusContent(); }
+		else this.window.close();
+	}
+
+	private async language(): Promise<void> {
+		const value = await this.window.choose("语言 / Language", [{ id: "zh-CN", label: "简体中文" }, { id: "en", label: "English" }], getUiLanguage());
+		if ((value !== "zh-CN" && value !== "en") || value === getUiLanguage()) return;
+		await writeUiLanguage(value); setUiLanguage(value);
+	}
+
+	private basePage(): WorkbenchPage {
+		return { id: this.section, title: "", rows: [], actions: [], back: () => this.back() };
+	}
+
+	private editPage(edit: Edit): WorkbenchPage {
+		const page = this.basePage();
+		page.id = `edit-${edit.kind}:${edit.kind === "model" ? `${this.providerId}:` : ""}${edit.originalId ?? "+"}`;
+		page.dirty = this.dirty();
+		page.save = async () => { await this.save(); };
+		if (edit.kind === "provider") {
+			page.title = edit.originalId ? `${edit.draft.providerId} / ${ui("接入设置", "Connection")}` : t("新建接入");
+			page.rows = providerFields(edit.draft, edit.originalId === undefined, this.state.requestHeaderProfiles, async () => {
+				if (await this.window.confirm(ui("清除 API key", "Clear API key"), ui("仅清除草稿中的认证值，保存后生效。", "Clear the draft credential; takes effect after saving."))) edit.draft.apiKey = "";
+			}, { visible: edit.keyVisible, toggle: () => { edit.keyVisible = !edit.keyVisible; } });
+			page.summary = ui("接入可单独保存，不要求配置模型。", "Save the connection independently; no model is required.");
+			if (edit.originalId) page.actions = [{ key: "a", label: t("添加模型"), run: () => this.openModel() }];
+		} else if (edit.kind === "model") {
+			page.title = `${this.providerId} / ${edit.draft.modelId || t("添加模型")}`;
+			page.rows = modelFields(edit.draft, () => this.discover(edit.draft));
+			page.summary = !edit.draft.providerManaged && edit.draft.api === "openai-responses" ? t("Fast mode 需要先接管该接入；请先保存接入配置。") : `${formatApiShort(edit.draft.api)} · ${ui("保存不切换当前模型", "Saving keeps the current model")}`;
+		} else {
+			page.title = `${t("请求头管理")} / ${edit.draft.profileName || t("自定义请求头")}`;
+			page.rows = headerFields(edit.draft, (id) => this.window.focusContent(id));
+			const providers = this.profileUsage.get(edit.originalId ?? "") ?? [];
+			page.summary = ui(`使用接入：${providers.length}`, `Used by ${providers.length} providers`) + (providers.length ? ` · ${providers.join(" · ")}` : "");
+			page.actions = [
+				{ key: "a", label: ui("添加字段", "Add field"), run: () => { this.window.focusContent(NEW_HEADER_ROW); this.window.editRow(this.view().page.rows.find((row) => row.id === NEW_HEADER_ROW)); } },
+				{ key: "t", label: ui("模板", "Template"), run: () => this.template(edit.draft) },
+				{ key: "j", label: "JSON", run: () => this.window.editRow(headerJsonField(edit.draft)) },
+			];
+		}
+		return page;
+	}
+
+	private providersPage(): WorkbenchPage {
+		const page = this.basePage();
+		const ids = this.providerIds();
+		const modelCount = ids.reduce((count, id) => count + this.state.providers[id]!.models.length, 0);
+		page.title = `${t("接入")} (${ids.length}) · ${modelCount} ${t("模型")}`;
+		page.enterLabel = t("进入");
+		page.searchable = true;
+		page.empty = ui("暂无接入 · 按 N 新建", "No providers · Press N to create one");
+		page.tableHeader = formatProviderListHeader;
+		page.rows = ids.map((id) => {
+			const provider = this.state.providers[id]!;
+			return { id, label: id, searchText: `${id} ${provider.name ?? ""} ${formatApiShort(provider.api)}`,
+				format: (width, theme) => formatProviderListRow(id, provider, width, theme),
+				description: `${formatProviderEndpointLine(provider)}\n${id} · ${getProviderDisplayName(id, provider)} · ${formatProviderSummaryLine(provider, this.state.requestHeaderProfiles)}\n${t("认证")}: ${getAuthStatusText(provider.apiKey)}`, activate: () => this.enterProvider(id) };
+		});
+		page.actions = [
+			{ key: "n", label: t("新建接入"), run: () => this.createProvider() },
+			{ key: "d", label: t("删除"), requiresSelection: true, run: () => this.removeProvider(this.window.selectedRow()!) },
+			{ key: "h", label: t("请求头"), run: () => { this.section = "headers"; this.window.focusContent(); } },
+			{ key: "l", label: ui("语言", "Language"), run: () => this.language() },
+		];
+		return page;
+	}
+
+	private modelsPage(): WorkbenchPage {
+		const page = this.basePage();
+		const provider = this.state.providers[this.providerId]!;
+		const columns = getModelColumnWidths(provider.models);
+		page.id = `models:${this.providerId}`;
+		page.title = `${this.providerId} / ${ui("模型", "Models")}`;
+		page.enterLabel = t("编辑模型");
+		page.summary = formatProviderSummaryLine(provider, this.state.requestHeaderProfiles);
+		page.rows = [...provider.models].sort((a, b) => a.id.localeCompare(b.id)).map((model) => ({
+			id: model.id, label: model.id, searchText: `${model.id} ${model.name ?? ""}`,
+			description: `${model.id}${model.name ? ` · ${model.name}` : ""}\n${formatModelSummaryLine(provider, model)}`,
+			format: (width, theme) => formatModelListRow(provider, model, width, { ...columns, theme }), activate: () => this.openModel(model.id),
+		}));
+		page.tableHeader = (width) => formatModelListHeader(provider, width, columns);
+		page.searchable = true;
+		page.empty = ui("接入已保留，暂无模型 · 按 A 添加", "Connection kept, no models yet · Press A to add");
+		page.actions = [
+			{ key: "a", label: t("添加模型"), run: () => this.openModel() },
+			{ key: "e", label: t("编辑接入"), run: () => this.openProvider() },
+			{ key: "d", label: t("删除"), requiresSelection: true, run: () => this.removeModel(this.window.selectedRow()!) },
+		];
+		return page;
+	}
+
+	private headersPage(): WorkbenchPage {
+		const page = this.basePage();
+		const profiles = Object.entries(this.state.requestHeaderProfiles).sort(([, a], [, b]) => a.name.localeCompare(b.name));
+		page.title = `${t("请求头管理")} · ${Object.keys(BUILTIN_HEADERS).length} ${ui("内置", "built-in")} · ${profiles.length} ${ui("自定义", "custom")}`;
+		page.enterLabel = ui("查看 / 编辑", "Open");
+		page.searchable = true;
+		page.empty = ui("暂无自定义请求头 · 按 N 新建", "No custom profiles · Press N to create one");
+		page.tableHeader = formatHeaderProfileListHeader;
+		page.rows = (Object.keys(BUILTIN_HEADERS) as BuiltInClientHeaderProfileId[]).map((id) => {
+			const profile = { name: `${getClientHeaderProfileLabel(id)} · ${ui("内置", "Built-in")}`, headers: BUILTIN_HEADERS[id] };
+			const providers = this.profileUsage.get(`builtin:${id}`) ?? [];
+			return {
+				id: `builtin:${id}`, label: profile.name, searchText: `${id} ${profile.name} ${Object.keys(profile.headers).join(" ")}`,
+				format: (width: number) => formatHeaderProfileListRow(id, profile, providers.length, width),
+				description: `${ui("随插件更新 · 只读", "Follows plugin updates · Read-only")}\n${profile.headers["user-agent"]}\n${ui("使用接入", "Used by")}: ${providers.join(" · ") || ui("无", "None")}`,
+				activate: () => { this.builtinHeader = id; this.window.focusContent(); },
+			};
+		});
+		page.rows.push(...profiles.map(([id, profile]) => {
+			const providers = this.profileUsage.get(id) ?? [];
+			return {
+				id, label: profile.name, searchText: `${id} ${profile.name} ${Object.keys(profile.headers).join(" ")}`,
+				format: (width) => formatHeaderProfileListRow(id, profile, providers.length, width),
+				description: `${id} · ${profile.name}\n${ui("使用接入", "Used by")}: ${providers.join(" · ") || ui("无", "None")}\n${Object.keys(profile.headers).join(", ")}`,
+				activate: () => this.openHeader(id),
+				actions: [{ key: "d", label: t("删除"), run: () => this.removeHeader(id) }],
+			};
+		}));
+		page.actions = [{ key: "n", label: t("新建自定义"), run: () => this.openHeader() }];
+		return page;
+	}
+
+	view(): WorkbenchView {
+		return { page: this.builtinHeader ? this.builtinHeaderPage(this.builtinHeader) : this.edit ? this.editPage(this.edit) : this.section === "models" ? this.modelsPage() : this.section === "headers" ? this.headersPage() : this.providersPage() };
+	}
+}
+
+export async function runWorkbench(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
+	const [state, builtins] = await Promise.all([readState(), getBuiltinProviderIds()]);
+	await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
+		const controller = new WorkbenchController(pi, ctx, state, builtins);
+		const window = new ModelManagerWindow(tui, theme, () => controller.view(), () => done());
+		controller.window = window;
+		return window;
+	}, {
+		overlay: true,
+		overlayOptions: { anchor: "center", width: 128, maxHeight: "100%", margin: { top: 1, bottom: 1, left: 2, right: 2 } },
+	});
+}

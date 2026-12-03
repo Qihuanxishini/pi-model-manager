@@ -111,17 +111,16 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 			const custom = { ...provider("openai-responses", "http://switch.invalid/v1"), clientHeaderProfile: "custom" as const, customClientHeaders: { "User-Agent": "custom-client", "X-Stainless-Lang": "custom-lang" } };
 			const disabled = { ...custom, clientHeaderProfile: "disabled" as const };
 			const configs = Object.fromEntries(Object.entries({ claude, codex, custom, disabled }).map(([id, config]) => [id, { ...config, httpProxyEnabled, httpProxyUrl: localUrl }]));
-			const state = { version: 2 as const, providers: configs, managedProviderIds: Object.keys(configs), requestHeaderProfiles: {}, clientHeaderCaptures: {
-				"codex-cli": { capturedAt: "fixture", headers: { ...CODEX_CLI_CLIENT_HEADERS } },
-				"claude-code": { capturedAt: "fixture", headers: { "user-agent": "claude-cli/2.1.326 (external, sdk-cli)", "x-stainless-lang": "js", "Anthropic-Beta": "old-captured-beta" } },
-			} };
+			const state = { version: 2 as const, providers: configs, managedProviderIds: Object.keys(configs), requestHeaderProfiles: {} };
 			const modelsPath = await writeStateFixture(state);
 			const { STATE_PATH } = await import("../state-metadata-store.ts");
 			const savedModels = JSON.parse(await readFile(modelsPath, "utf8"));
 			const savedMetadata = JSON.parse(await readFile(STATE_PATH, "utf8"));
-			savedModels.providers.claude.models[0].headers["Anthropic-Beta"] = "old-generated-beta";
-			savedMetadata.models[`claude/${claude.models[0]!.id}`].generatedClientHeaders["anthropic-beta"] = "old-generated-beta";
-			savedMetadata.models["claude/edited-beta"].generatedClientHeaders["anthropic-beta"] = "old-generated-beta";
+			savedModels.providers.claude.models[0].headers = { "Anthropic-Beta": "old-generated-beta" };
+			savedMetadata.version = 5;
+			savedMetadata.models[`claude/${claude.models[0]!.id}`] = { ...savedMetadata.models[`claude/${claude.models[0]!.id}`], generatedClientHeaders: { "anthropic-beta": "old-generated-beta" } };
+			savedMetadata.models["claude/edited-beta"] = { generatedClientHeaders: { "anthropic-beta": "old-generated-beta" } };
+			savedMetadata.clientHeaderCaptures = { "codex-cli": { capturedAt: "fixture", headers: { "user-agent": "stale-capture" } } };
 			await writeFile(modelsPath, JSON.stringify(savedModels));
 			await writeFile(STATE_PATH, JSON.stringify(savedMetadata));
 			const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false, refreshOnCreate: false });
@@ -144,17 +143,17 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 						"user-agent": "codex_cli_rs/9.9.9 (hook) unknown", originator: "hook-origin", version: "hook-version",
 						"x-stainless-lang": "hook-lang", "thread-id": "hook-thread", "x-codex-routing-hint": "hook-route",
 					});
-					if (hookMode === "delete") for (const name of ["originator", "version", "x-stainless-lang", "session-id", "thread-id", "x-client-request-id", "x-codex-routing-hint"]) event.headers[name] = null;
+					if (hookMode === "delete") for (const name of ["User-Agent", "originator", "version", "x-stainless-lang", "session-id", "thread-id", "x-client-request-id", "x-codex-routing-hint"]) event.headers[name] = null;
 				});
 			};
-			const resourceLoader = new DefaultResourceLoader({ cwd: agentDir, agentDir, settingsManager, extensionFactories: [extension, headerHook], noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true });
+			const resourceLoader = new DefaultResourceLoader({ cwd: agentDir, agentDir, settingsManager, extensionFactories: httpProxyEnabled ? [headerHook, extension] : [extension, headerHook], noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true });
 			await resourceLoader.reload();
 			assert.deepEqual(resourceLoader.getExtensions().errors, []);
-			delete savedModels.providers.claude.models[0].headers["Anthropic-Beta"];
+			delete savedModels.providers.claude.models[0].headers;
 			assert.deepEqual(JSON.parse(await readFile(modelsPath, "utf8")), savedModels, "迁移只移除已认领的旧 beta，不改用户覆盖或其它模型字段");
 			const migrated = JSON.parse(await readFile(STATE_PATH, "utf8"));
-			assert.equal(migrated.models[`claude/${claude.models[0]!.id}`].generatedClientHeaders["anthropic-beta"], undefined);
-			assert.equal(migrated.clientHeaderCaptures["claude-code"].headers["Anthropic-Beta"], undefined);
+			assert.equal(migrated.models[`claude/${claude.models[0]!.id}`]?.generatedClientHeaders, undefined);
+			assert.equal(migrated.clientHeaderCaptures, undefined);
 			const manager = SessionManager.inMemory(agentDir);
 			const { session } = await createAgentSession({ cwd: agentDir, agentDir, modelRuntime: runtime, model: runtime.getModel("claude", claude.models[0]!.id)!, resourceLoader, settingsManager, sessionManager: manager, tools: [] });
 			const errors: string[] = [];
@@ -235,6 +234,7 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 						assert.equal(headers["thread-id"], "hook-thread");
 						assert.equal(headers["x-codex-routing-hint"], "hook-route");
 					} else {
+						assert.doesNotMatch(String(headers["user-agent"]), /^codex/, "不得复活已删除的内置 UA");
 						for (const name of ["originator", "version", "x-stainless-lang", "session-id", "thread-id", "x-client-request-id", "x-codex-routing-hint"]) assert.equal(headers[name], undefined, `${name} 被钩子删除后不得重新加入`);
 					}
 				}
@@ -263,6 +263,7 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 					[undefined, undefined, undefined],
 				] as const) {
 					const model = refreshed.providers.claude.models[0];
+					model.headers ??= {};
 					if (beta) model.headers["anthropic-beta"] = beta;
 					else delete model.headers["anthropic-beta"];
 					refreshed.providers.claude.headers ??= {};
@@ -302,7 +303,7 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 
 test("真实 Pi：ClaudeCode 会话头与实际 JSON metadata 一致，不受发送前会话重置影响", { skip: !realRuntime, timeout: 15_000 }, async () => {
 	const config = { ...provider("anthropic-messages", "http://gateway.invalid/v1"), clientHeaderProfile: "claude-code" as const };
-	const state = { version: 2 as const, providers: { "session-wire": config }, managedProviderIds: ["session-wire"], requestHeaderProfiles: {}, clientHeaderCaptures: {} };
+	const state = { version: 2 as const, providers: { "session-wire": config }, managedProviderIds: ["session-wire"], requestHeaderProfiles: {} };
 	const modelsPath = await writeStateFixture(state);
 	const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, refreshOnCreate: false, allowModelNetwork: false });
 	const pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (id: string) => runtime.unregisterProvider(id) } as any;
@@ -373,7 +374,7 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 		return originalFetch(local);
 	};
 	// [喵喵喵]: 生产入口总是先持久化再注册；宿主必须持有同一份原生模型配置，才能在头钩子之前解析模型级表达式。
-	const modelsPath = await writeStateFixture({ version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+	const modelsPath = await writeStateFixture({ version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {} });
 	const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, refreshOnCreate: false, allowModelNetwork: false });
 	const pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (id: string) => runtime.unregisterProvider(id) } as any;
 	try {
@@ -387,7 +388,7 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 			const results: unknown[] = [];
 			for (const enabled of [false, true]) {
 				const stored = { ...config, httpProxyEnabled: enabled, httpProxyUrl: localUrl };
-				await writeStateFixture({ version: 2, providers: { [id]: stored }, managedProviderIds: [id], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+				await writeStateFixture({ version: 2, providers: { [id]: stored }, managedProviderIds: [id], requestHeaderProfiles: {} });
 				await runtime.refresh({ allowNetwork: false });
 				await reconcileProvider(pi, id, stored);
 				const model = runtime.getModel(id, config.models[0]!.id)!;
@@ -473,7 +474,7 @@ test("真实 Pi：Google 全档位按用户选择直传，不按模型 ID 或档
 		config.models[0]!.id = "gpt-5";
 		config.models[0]!.contextWindow = 8192;
 		config.models[0]!.thinkingLevelMap = normalizeThinkingLevelMap(true);
-		const modelsPath = await writeStateFixture({ version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+		const modelsPath = await writeStateFixture({ version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {} });
 		const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, refreshOnCreate: false, allowModelNetwork: false });
 		pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (id: string) => runtime.unregisterProvider(id) };
 		const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -585,7 +586,7 @@ test("真实 Pi：Gemini 草稿地址转换后经保存重载，发现与聊天�
 	const id = "gemini-draft-wire";
 	try {
 		const config = provider("google-generative-ai", `${localUrl}/tenant/v1`);
-		const state: StateDocument = { version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {}, clientHeaderCaptures: {} };
+		const state: StateDocument = { version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {} };
 		const modelsPath = await writeStateFixture(state);
 		const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false });
 		const pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (id: string) => runtime.unregisterProvider(id) } as any;
@@ -593,7 +594,7 @@ test("真实 Pi：Gemini 草稿地址转换后经保存重载，发现与聊天�
 		draft.baseUrl = resolveProviderDraftBaseUrl(draft.api, `${config.baseUrl}/`);
 		const expectedRoot = `${localUrl}/tenant/v1beta`;
 		assert.equal(draft.baseUrl, expectedRoot);
-		await saveProviderConfiguration(pi, { modelRegistry: runtime, ui: { notify() {} } } as any, state, draft, id);
+		await saveProviderConfiguration(pi, { modelRegistry: runtime, ui: { notify() {} } } as any, draft, id);
 		assert.equal(JSON.parse(await readFile(modelsPath, "utf8")).providers[id].baseUrl, expectedRoot);
 		unregisterManagedProvider(pi, id);
 
@@ -626,7 +627,7 @@ test("真实 Pi：标准 Anthropic 原生可用，加载插件后独立端点和
 	const config = provider("anthropic-messages", "http://gateway.invalid/tenant/v1");
 	config.models.push({ ...config.models[0]!, id: "custom-root", baseUrl: "http://gateway.invalid/xxx" });
 	config.models.push({ ...provider("openai-completions", "unused").models[0]!, api: "openai-completions", baseUrl: "http://api.deepseek.com/independent" });
-	const modelsPath = await writeStateFixture({ version: 2, providers: { "native-wire": config }, managedProviderIds: ["native-wire"], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+	const modelsPath = await writeStateFixture({ version: 2, providers: { "native-wire": config }, managedProviderIds: ["native-wire"], requestHeaderProfiles: {} });
 	const urls: string[] = [];
 	const originalFetch = globalThis.fetch;
 	globalThis.fetch = async (input, init) => {
@@ -651,7 +652,7 @@ test("真实 Pi：标准 Anthropic 原生可用，加载插件后独立端点和
 		for (const api of ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as ApiKind[]) {
 			for (const suffix of ["?tenant=a", "#fragment"]) {
 				const invalid = provider(api, `http://gateway.invalid/v1${suffix}`);
-				await writeStateFixture({ version: 2, providers: { "invalid-wire": invalid }, managedProviderIds: ["invalid-wire"], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+				await writeStateFixture({ version: 2, providers: { "invalid-wire": invalid }, managedProviderIds: ["invalid-wire"], requestHeaderProfiles: {} });
 				await runtime.refresh({ allowNetwork: false });
 				await reconcileProvider(pi, "invalid-wire", invalid);
 				const result = await runtime.streamSimple(runtime.getModel("invalid-wire", invalid.models[0]!.id)!, context as any).result();
@@ -693,13 +694,13 @@ test("真实 Pi：四协议代理流可在结束前收到文本并取消，代�
 		directRequests += 1;
 		throw new Error("Unexpected direct request");
 	};
-	const modelsPath = await writeStateFixture({ version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+	const modelsPath = await writeStateFixture({ version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {} });
 	const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false, refreshOnCreate: false });
 	const pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (id: string) => runtime.unregisterProvider(id) } as any;
 	try {
 		for (api of ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as ApiKind[]) {
 			const config = { ...provider(api, "http://gateway.invalid/xxx"), httpProxyEnabled: true, httpProxyUrl: proxyUrl };
-			await writeStateFixture({ version: 2, providers: { "cancel-wire": config }, managedProviderIds: ["cancel-wire"], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+			await writeStateFixture({ version: 2, providers: { "cancel-wire": config }, managedProviderIds: ["cancel-wire"], requestHeaderProfiles: {} });
 			await runtime.refresh({ allowNetwork: false });
 			await reconcileProvider(pi, "cancel-wire", config);
 			upstreamClosed = Promise.withResolvers<void>();
@@ -720,7 +721,7 @@ test("真实 Pi：四协议代理流可在结束前收到文本并取消，代�
 		}
 		failProxy = true;
 		const config = { ...provider("openai-completions", "http://gateway.invalid/xxx"), httpProxyEnabled: true, httpProxyUrl: proxyUrl };
-		await writeStateFixture({ version: 2, providers: { "failure-wire": config }, managedProviderIds: ["failure-wire"], requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+		await writeStateFixture({ version: 2, providers: { "failure-wire": config }, managedProviderIds: ["failure-wire"], requestHeaderProfiles: {} });
 		await runtime.refresh({ allowNetwork: false });
 		await reconcileProvider(pi, "failure-wire", config);
 		const result = await runtime.streamSimple(runtime.getModel("failure-wire", config.models[0]!.id)!, context as any, { signal: AbortSignal.timeout(5000) }).result();
@@ -764,7 +765,7 @@ test("真实 Pi：原生模型刷新同时更新端点、认证和混合协议�
 		headers: { "X-Remove-After-Refresh": "old" },
 		httpProxyEnabled: true, httpProxyUrl: `http://127.0.0.1:${(server.address() as any).port}`,
 	};
-	const state: StateDocument = { version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {}, clientHeaderCaptures: {} };
+	const state: StateDocument = { version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {} };
 	let session: any;
 	try {
 		const modelsPath = await writeStateFixture(state);

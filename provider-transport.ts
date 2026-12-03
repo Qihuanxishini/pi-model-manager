@@ -106,8 +106,9 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 		const endpoint = endpoints.get(model.id);
 		if (!endpoint || endpoint.api !== model.api) throw new Error(t("请求模型不属于当前接入配置：{modelId}", { modelId: model.id }));
 		validateRequestBaseUrl(endpoint.baseUrl);
-		// [喵喵喵]: models.json 已保存完整模型头，由宿主在 transformHeaders 前解析；发送层不能再次合并配置而复活被删除的头。
-		options = { ...options };
+		// [喵喵喵]: options.headers 已经过宿主头钩子；发送层不能再次合并配置而复活被删除的头。
+		// [喵喵喵]: SDK 合并默认 User-Agent 时会改变大小写键的迭代顺序；先统一键名，保留钩子的最终覆盖和 null 删除。
+		options = { ...options, headers: options.headers && Object.fromEntries(Object.entries(options.headers).map(([name, value]) => [name.toLowerCase(), value])) };
 		// [喵喵喵]: models.json 会叠加在动态 provider 之上；还原用户侧 API 根地址，不能让原生持久化形式参与路径拼接。
 		let upstreamModel = { ...model, baseUrl: endpoint.baseUrl };
 		if (model.api === "google-generative-ai") {

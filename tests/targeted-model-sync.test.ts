@@ -40,7 +40,6 @@ function createState(provider: StoredProvider): StateDocument {
 		providers: { managed: provider },
 		managedProviderIds: provider.managed ? ["managed"] : [],
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	};
 }
 
@@ -175,21 +174,18 @@ test("所有 API 与模型 ID 都开放完整同名档位并忽略存量限制",
 	assert.equal(normalizeThinkingLevelMap(false), undefined);
 });
 
-test("Model 删除只删除目标节点，最后一个 Model 删除时才移除 Provider", () => {
+test("Model 删除只删除目标节点，最后一个 Model 删除后保留 Provider", () => {
 	const source = createSource();
 	const stateWithProvider = createState(createProvider([createModel("untouched")]));
 	const withOneModel = buildModelsDocumentWithoutModel(stateWithProvider, source, "managed", "edited");
 	assert.deepEqual(withOneModel.providers.managed!.models, [source.providers.managed!.models![0]]);
 	assert.ok(withOneModel.providers.managed);
 
-	const stateWithoutProvider: StateDocument = {
-		...stateWithProvider,
-		providers: {},
-		managedProviderIds: [],
-	};
-	const withoutProvider = buildModelsDocumentWithoutModel(stateWithoutProvider, source, "managed", "edited");
-	assert.equal(withoutProvider.providers.managed, undefined);
-	assert.deepEqual(withoutProvider.providers.external, source.providers.external);
+	const emptyState = createState(createProvider([]));
+	const emptyProvider = buildModelsDocumentWithoutModel(emptyState, withOneModel, "managed", "untouched");
+	assert.deepEqual(emptyProvider.providers.managed!.models, []);
+	assert.equal(emptyProvider.providers.managed!.providerExtension, "keep-provider");
+	assert.deepEqual(emptyProvider.providers.external, source.providers.external);
 });
 
 test("Provider 级同步不改写未列入目标集合的原生 Provider", () => {

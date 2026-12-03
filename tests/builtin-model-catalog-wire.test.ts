@@ -25,7 +25,7 @@ test("真实 Pi：完整接入目录保护仅有分类器的接入，聊天默�
 	assert.deepEqual(await getBuiltinProviderDefaults("anthropic"), { api: chatModel.api, baseUrl: chatModel.baseUrl });
 	assert.equal(await isBuiltinProviderId("catalog-fixture"), false);
 
-	const state: StateDocument = { version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {}, clientHeaderCaptures: {} };
+	const state: StateDocument = { version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {} };
 	const draft = createProviderDraft();
 	draft.providerId = "catalog-fixture";
 	assert.deepEqual(validateProviderDraft(draft, state, ids), []);

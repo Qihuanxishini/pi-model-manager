@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Key } from "@earendil-works/pi-tui";
 import {
 	CONTEXT_WINDOW_PRESETS,
 	MAX_TOKENS_PRESETS,
 	cycleNumericPreset,
-	editModel,
 	parsePositiveIntegerWithUnit,
-} from "../tui/editor-model.ts";
+} from "../tui/model-values.ts";
 import type { ModelDraft } from "../types.ts";
 
-interface MenuComponent {
-	handleInput(input: string): void;
-	render(width: number): string[];
-}
 
 function createModelDraft(): ModelDraft {
 	return {
@@ -32,7 +26,6 @@ function createModelDraft(): ModelDraft {
 		reasoningMode: "disabled",
 		contextWindow: 200_000,
 		maxTokens: 64_000,
-		selectedIndex: 0,
 	};
 }
 
@@ -51,9 +44,9 @@ test("cycleNumericPreset 上下文窗口按方向键在预设序列中步进并�
 	// 从非预设值平滑步进到临近预设
 	assert.equal(cycleNumericPreset(180_000, CONTEXT_WINDOW_PRESETS, "left"), 128_000);
 	assert.equal(cycleNumericPreset(180_000, CONTEXT_WINDOW_PRESETS, "right"), 200_000);
-	assert.equal(cycleNumericPreset(50_000, CONTEXT_WINDOW_PRESETS, "left"), 128_000);
+	assert.equal(cycleNumericPreset(50_000, CONTEXT_WINDOW_PRESETS, "left"), 50_000);
 	assert.equal(cycleNumericPreset(50_000, CONTEXT_WINDOW_PRESETS, "right"), 128_000);
-	assert.equal(cycleNumericPreset(800_000, CONTEXT_WINDOW_PRESETS, "right"), 500_000);
+	assert.equal(cycleNumericPreset(800_000, CONTEXT_WINDOW_PRESETS, "right"), 800_000);
 	assert.equal(cycleNumericPreset(800_000, CONTEXT_WINDOW_PRESETS, "left"), 500_000);
 });
 
@@ -94,68 +87,6 @@ test("parsePositiveIntegerWithUnit 正确解析单位和习惯简写（全十进
 	assert.equal(parsePositiveIntegerWithUnit("abc"), undefined);
 	assert.equal(parsePositiveIntegerWithUnit("-10"), undefined);
 });
-
-test("editModel 支持在上下文窗口与最大输出行用左右键就地步进", async () => {
-	const draft = createModelDraft();
-	let component: MenuComponent | undefined;
-	const ctx = {
-		ui: {
-			custom(factory: any) {
-				return new Promise((resolve) => {
-					component = factory(
-						{ requestRender() {} },
-						{
-							fg: (_color: string, text: string) => text,
-							bg: (_color: string, text: string) => text,
-							bold: (text: string) => text,
-						},
-						{},
-						resolve,
-					);
-				});
-			},
-		},
-	} as any;
-
-	const outcome = editModel(ctx, draft, "编辑模型");
-	assert.ok(component, "模型编辑器应同步创建");
-	const menu = component;
-
-	// 初始行: modelId(0), fetch(1), modelName(2), visionInput(3), reasoning(4), contextWindow(5), maxTokens(6)
-	for (let i = 0; i < 5; i++) menu.handleInput(Key.down);
-	assert.match(menu.render(100).join("\n"), /上下文窗口\s+◀ 200000 ▶/, "adjustable 行渲染方向键标记");
-
-	// 在上下文窗口行按左键 -> 128000
-	menu.handleInput(Key.left);
-	assert.equal(draft.contextWindow, 128_000);
-	assert.match(menu.render(100).join("\n"), /上下文窗口\s+◀ 128000 ▶/);
-
-	// 按右键 -> 200000 -> 256000
-	menu.handleInput(Key.right);
-	assert.equal(draft.contextWindow, 200_000);
-	menu.handleInput(Key.right);
-	assert.equal(draft.contextWindow, 256_000);
-
-	// 移动到最大输出行 (index 6)
-	menu.handleInput(Key.down);
-	assert.match(menu.render(100).join("\n"), /最大输出\s+◀ 64000 ▶/);
-
-	// 按左键 -> 32000
-	menu.handleInput(Key.left);
-	assert.equal(draft.maxTokens, 32_000);
-	assert.match(menu.render(100).join("\n"), /最大输出\s+◀ 32000 ▶/);
-
-	// 按右键 -> 64000 -> 128000
-	menu.handleInput(Key.right);
-	assert.equal(draft.maxTokens, 64_000);
-	menu.handleInput(Key.right);
-	assert.equal(draft.maxTokens, 128_000);
-
-	// 保存并退出
-	menu.handleInput(Key.ctrl("s"));
-	assert.deepEqual(await outcome, { action: "save", draft });
-});
-
 test("createRequestHeaderProfileDraft 存在冲突时自增生成唯一 ID", async () => {
 	const { createRequestHeaderProfileDraft } = await import("../state-document.ts");
 	const draft1 = createRequestHeaderProfileDraft();
@@ -190,7 +121,6 @@ test("模型关闭 Thinking 时禁止残留写入 forceAdaptiveThinking", async 
 		},
 		models: [],
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	} as any;
 
 	const nextDoc = upsertModelInDocument(dummyDocument, draft);
@@ -222,7 +152,6 @@ test("接入级强制 adaptive 时关闭推理应写入显式 false 覆盖继承
 		},
 		models: [],
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	} as any;
 
 	const nextDoc = upsertModelInDocument(dummyDocument, draft);
@@ -260,7 +189,6 @@ test("开启推理且选择 legacy 时保留既有显式 false 覆盖", async ()
 		},
 		models: [],
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	} as any;
 
 	const nextDoc = upsertModelInDocument(dummyDocument, draft);

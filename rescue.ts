@@ -9,7 +9,7 @@
 // withModelRescue 统一处理：
 //   - 优先切换到调用方指定的 preferred（rename 场景）
 //   - 否则切到 modelRegistry.getAvailable()[0]
-//   - 都不行则只 notify warning
+//   - 都不行则返回 warning，由界面统一显示
 // 调用方负责先同步 registry/runtime，避免救援阶段再次触发全目录刷新。
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -25,12 +25,17 @@ export interface RescueOptions {
 	preferred?: { providerId: string; modelId: string };
 }
 
+export interface RescueNotice {
+	message: string;
+	level: "info" | "warning";
+}
+
 export async function withModelRescue(
 	ctx: ExtensionCommandContext,
 	pi: ExtensionAPI,
 	affected: AffectedRef,
 	options: RescueOptions,
-): Promise<void> {
+): Promise<RescueNotice | undefined> {
 	const current = ctx.model;
 	if (!current) return;
 
@@ -45,26 +50,15 @@ export async function withModelRescue(
 		const replacement = ctx.modelRegistry.find(options.preferred.providerId, options.preferred.modelId);
 		if (replacement && ctx.modelRegistry.hasConfiguredAuth(replacement)) {
 			if (await pi.setModel(replacement)) {
-				ctx.ui.notify(
-					t("{reason}，已切换到 {fullId}", { reason: options.reason, fullId: `${options.preferred.providerId}/${options.preferred.modelId}` }),
-					"info",
-				);
-				return;
+				return { message: t("{reason}，已切换到 {fullId}", { reason: options.reason, fullId: `${options.preferred.providerId}/${options.preferred.modelId}` }), level: "info" };
 			}
 		}
 	}
 
 	const fallback = ctx.modelRegistry.getAvailable()[0];
 	if (fallback && await pi.setModel(fallback)) {
-		ctx.ui.notify(
-			t("{reason}，已自动切换到 {fullId}", { reason: options.reason, fullId: `${fallback.provider}/${fallback.id}` }),
-			"info",
-		);
-		return;
+		return { message: t("{reason}，已自动切换到 {fullId}", { reason: options.reason, fullId: `${fallback.provider}/${fallback.id}` }), level: "info" };
 	}
 
-	ctx.ui.notify(
-		t("{reason}，但当前没有其它可用模型。请使用 /model-manager 添加模型或 /login 配置认证。", { reason: options.reason }),
-		"warning",
-	);
+	return { message: t("{reason}，但当前没有其它可用模型。请使用 /model-manager 添加模型或 /login 配置认证。", { reason: options.reason }), level: "warning" };
 }

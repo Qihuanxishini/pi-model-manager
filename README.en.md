@@ -10,118 +10,21 @@ A TUI model and provider manager for [Pi](https://github.com/earendil-works/pi).
 
 > This extension requires Pi `>=0.87.0` and Node.js `22.x >=22.21.0` or `>=24.5.0`. Configuration locking on Windows requires PowerShell 7 (`pwsh`). Provider proxies are not supported under Bun.
 
-## Interface preview
+## Management window
 
-The screens below are rendered by the real components at 88 columns. In practice column widths adapt to your data, the selected row is highlighted with a background colour, and column values are semantically coloured. This preview uses Simplified Chinese; the live UI can switch between Simplified Chinese and English from the dashboard.
+`/model-manager` opens a centered overlay. Browsing, editing, selection, and confirmation stay in the same window.
 
-```text
-────────────────────────────────────────────────────────────────────────────────────────
-/model-manager
-4 接入 · 5 模型 · 0 内置抓包 · 0 自定义请求头
+| Area | Contents |
+| --- | --- |
+| Header | Current page path and unsaved indicator |
+| Full-width list | Providers, models, or settings; only one interactive list at a time |
+| Footer | Selected-item details or results, followed by this page's shortcuts |
 
-  接入                API          模型  请求头           代理    认证    状态
-❯ OpenAI (openai)     Responses       2  Auto→Codex       direct  env     ready
-  Claude (claude)     Claude          1  ClaudeCode       direct  env     ready
-  Gemini (gemini)     Gemini          1  Auto→不添加      direct  env     ready
-  Local vLLM (local)  Chat            1  Off              proxy   key     ready
+The window is capped at 128 columns and 32 rows. Short lists shrink to their content; long lists scroll within the available height. The home table shows provider IDs, names, protocols, model counts, authentication methods, proxy status, and endpoints as space allows, with selected-provider details below. Narrow terminals hide secondary columns and shorten shortcut labels; short terminals reduce details without changing navigation. Resizing preserves drafts and search without restarting discovery. Colors follow the Pi theme: a full-row highlight marks selection, titles, selected rows, and shortcuts use bold text, and unsaved changes, success, and errors use semantic colors. Actual font size is controlled by the terminal.
 
-────────────────────────────────────────────────────────────────────────────────────────
-OpenAI (openai)
-  endpoint  https://api.openai.com/v1
-  proxy     direct
-  api       Responses · headers Auto→Codex · auth env
-  models    gpt-5.6-sol, gpt-5.6-terra
+Provider settings are grouped into Connection, Authentication & headers, and Transport & compatibility. Left/right adjusts enums, switches, and numeric presets. Text uses native Input directly in the selected row; header JSON uses the native multiline Editor in the same window. Pressing `Enter` on Base URL starts with an empty input for a new provider and preserves the current address for a saved provider. Cancelling input leaves the draft unchanged. API keys are masked by default; use `←` / `→` on the API key row to show/hide the configured value. Leaving the editor hides it again. Environment variables and commands are shown as references, never evaluated. `Enter` accepts a replacement; empty input keeps the value. Clearing a credential is a separate field action. Proxy URL editing starts empty and preserves the stored URL when left blank; it never pre-fills saved proxy credentials.
 
-↑↓ 选择   Enter 进入   N 新建接入   D 删除接入   H 请求头   Esc 退出   / 搜索
-────────────────────────────────────────────────────────────────────────────────────────
-```
-
-<details>
-<summary>Show the other four screens</summary>
-
-### Models inside a provider
-
-```text
-────────────────────────────────────────────────────────────────────────────────────────
-/model-manager / OpenAI
-Responses · 2 模型 · headers Auto→Codex · proxy direct · auth env
-endpoint  https://api.openai.com/v1
-
-  模型 ID         显示名    输入        Thinking   上下文
-❯ gpt-5.6-sol     默认      文本,视觉   开           1.1M
-  gpt-5.6-terra   默认      文本,视觉   开           1.1M
-
-↑↓ 选择   Enter 编辑模型   A 添加模型   E 编辑接入   D 删除模型   Esc 返回   / 搜索
-────────────────────────────────────────────────────────────────────────────────────────
-```
-
-### Provider setup
-
-```text
-────────────────────────────────────────────────────────────────────────────────────────
-编辑接入 openai
-API Responses · 请求头 自动推荐（Auto→Codex）
-接入 ID 必填，且不能与已有或 pi 内置接入重复
-Ctrl+S 保存并同步 models.json；不切换当前会话模型
-
-  接入 ID         openai
-  显示名称        OpenAI
-  API 协议        OpenAI Responses
-❯ Base URL        https://api.openai.com/v1
-  本机代理        关闭
-  代理地址        关闭时不使用
-  API key         $OPENAI_API_KEY
-  认证头          默认
-  请求头          自动推荐（Auto→Codex）
-
-↑↓ 选择   ←→ 切换选项   Enter 编辑   Ctrl+S 保存并同步   Esc 返回
-────────────────────────────────────────────────────────────────────────────────────────
-```
-
-### Model capabilities
-
-```text
-────────────────────────────────────────────────────────────────────────────────────────
-编辑模型 gpt-5.6-sol
-接入 openai · API Responses
-Ctrl+S 保存并启用模型；不切换当前会话模型
-
-  模型 ID         gpt-5.6-sol
-  重新拉取        上游模型列表
-  显示名称        默认 = 模型 ID
-❯ 视觉支持        ◀ 开启 ▶
-  Thinking        ◀ 开启 ▶
-  Fast mode       ◀ 标准 ▶
-  上下文窗口      ◀ 1050000 ▶
-  最大输出        ◀ 128000 ▶
-  请求头          跟随接入（Auto→Codex）
-
-↑↓ 选择   ←→ 切换选项   Enter 编辑   Ctrl+S 保存并启用   Esc 返回
-────────────────────────────────────────────────────────────────────────────────────────
-```
-
-### Model discovery
-
-```text
-────────────────────────────────────────────────────────────────────────────────────────
-选择模型（openai）
-搜索: <直接输入搜索>
-匹配 9 / 9 · 页码 1 / 2
-
-  gpt-5.3
-  gpt-5.4
-  gpt-5.4-mini
-  gpt-5.5
-  gpt-5.6-luna
-❯ gpt-5.6-sol  ● 当前
-  gpt-5.6-terra
-  gpt-image-2
-
-↑↓ 选择 · ←→/PgUp/PgDn 翻页 · 输入搜索 · Backspace 删除 · Enter 确认 · Esc 取消
-────────────────────────────────────────────────────────────────────────────────────────
-```
-
-</details>
+Saving keeps the current field open. If persistence succeeds but registry or runtime refresh fails, a warning explicitly reports that the configuration was saved. The editor adopts the saved identity, allowing further edits or `/reload` to retry activation. Leaving a modified object offers Save and continue / Discard changes / Keep editing. Providers save independently without any models. Failed discovery, an empty result, or deleting the last model never deletes a saved provider.
 
 ## Features
 
@@ -135,7 +38,7 @@ Ctrl+S 保存并启用模型；不切换当前会话模型
 - All protocols expose `minimal / low / medium / high / xhigh / max` and send the user's selected level by the same name (adjusting case when the protocol requires it). Availability is not restricted by model ID or existing `thinkingLevelMap`; the upstream service decides what it supports.
 - Select Standard, Fast (`priority`), or Ultrafast (`ultrafast`) service tiers per OpenAI Responses model.
 - Route each provider directly or through its own HTTP(S) proxy.
-- Use recommended, disabled, Claude Code, Codex, or custom client-header profiles.
+- Use recommended, disabled, Claude Code, Codex, Antigravity CLI, or custom client-header profiles.
 - Reference API keys as literals, `$ENV_VAR` / `${ENV_VAR}`, or Pi `!command` values.
 - Persist configuration with a cross-process lock and recoverable two-file transactions, then re-register managed providers after saving.
 
@@ -176,21 +79,29 @@ pi install npm:pi-model-manager
    /model-manager
    ```
 
-3. Manage providers from the dashboard:
+3. Navigate with arrows and page-specific shortcuts:
 
    | Key | Action |
    | --- | --- |
-   | `Enter` | Open the selected provider and manage its models |
-   | `N` | Create a provider and its first model |
-   | `D` | Delete the selected provider |
-   | `H` | Manage reusable header profiles |
-   | `L` | Switch the UI language (Simplified Chinese / English); the choice applies immediately and is saved |
-   | `/` | Search the current list; `Tab` leaves the input while keeping the filter, `Esc` clears it |
-   | `Esc` | Go back or exit |
+   | `↑` / `↓` | Select a provider, model, field, or option |
+   | `←` / `→` | Adjust enums, switches, or numeric presets; show/hide the API key; move the cursor during input |
+   | `Tab` | Switch search input/list, or header name/value while editing a header row |
+   | `Enter` | Open, edit, or confirm; when adding a header, advance from name to value, then apply the row |
+   | `Ctrl+S` | Validate and save the object without leaving it |
+   | `Ctrl+Enter` | Apply multiline JSON to the object draft |
+   | `/` | Start searching the current list |
+   | `PgUp` / `PgDn` | Page by visible rows, or scroll long confirmation details |
+   | `?` | Read full field descriptions or result messages |
+   | `Esc` | Cancel a field; clear active search; otherwise go back one page, or exit from the provider list |
+   | `N` / `D` / `H` / `L` | Provider list: create / delete provider / header library / choose language directly |
+   | `A` / `E` / `D` | Model list: add model / edit provider / delete model |
+   | `N` / `D` | Header list: create / delete custom profile; `Enter` views a built-in profile |
+   | `C` | Built-in header details: copy to a custom profile |
+   | `A` / `D` / `T` / `J` | Header editor: add field / delete selected field / template / bulk JSON |
 
-   Single-letter shortcuts are case-insensitive. The footer hints wrap per item, so they are never truncated away on narrow terminals.
+   Letter shortcuts are case-insensitive and remain ordinary characters during text entry or search. `Home` / `End` jump to list boundaries, or move the text cursor during input. A saved provider form also offers `A` to add a model.
 
-4. In an editor, use `↑` / `↓` to select a field and press `Enter` to edit it. Toggle switch fields in place with `←` / `→`, then press `Ctrl+S` to save.
+4. Enter connection settings for a new provider and press `Ctrl+S`. Then press `A` to add a model: discovery starts immediately and opens the upstream model list. Press `Esc` to cancel discovery or dismiss the list and enter an ID manually. You can also return and add models later.
 
 Saving updates and enables the model, but it does not force the current session to switch models.
 
@@ -202,9 +113,9 @@ Each provider can define:
 - API key and authorization-header behavior
 - Client-header identity
 - Provider-specific HTTP(S) proxy
-- One or more models
+- Zero or more models
 
-When adding a model, the extension attempts to fetch the upstream model list. The complete discovery flow shares one 10-second limit and can be cancelled with `Esc`. Discovery uses the same API root and configured credentials as chat, and distinguishes authentication failures, missing endpoints, rate limits, and upstream errors. You can still enter a model ID manually after failure or cancellation.
+Pressing `A` to add a model starts discovery automatically. Editing an existing model does not send a request automatically; choose Upstream model list to fetch on demand. The complete discovery flow shares one 10-second limit and can be cancelled with `Esc`. Discovery uses the same API root and configured credentials as chat, and distinguishes authentication failures, missing endpoints, rate limits, and upstream errors. Failure, empty results, or cancellation leave the add form open for manual ID entry. There is no automatic retry.
 
 Base URL represents the API root, to which the protocol endpoint is appended. For example, Anthropic with `https://gw.example.com/xxx` uses `/xxx/messages` for chat and `/xxx/models` for discovery. When entering a URL or switching protocols in the provider editor, a bare domain gets `/v1` for OpenAI / Anthropic or `/v1beta` for Gemini, including custom gateway domains. Gemini converts a final `/v1` path segment to `/v1beta`; switching from Gemini back to OpenAI / Anthropic converts a final `/v1beta` to `/v1`. The host, port, and path prefix are preserved, as are other explicit paths such as `/custom`, `/v1alpha`, and `/v2`.
 
@@ -252,21 +163,27 @@ Fast and Ultrafast require support from the upstream service, account, and model
 
 | Profile | Behavior |
 | --- | --- |
-| Recommended | Claude Code for Anthropic Messages, Codex for OpenAI Completions/Responses, and no identity headers for other protocols |
+| Recommended | Claude Code for Anthropic Messages, Codex for OpenAI Completions/Responses, and Antigravity CLI for Google Gemini |
 | Disabled | Adds no extension-managed client identity headers |
 | Claude Code | Uses the built-in Claude Code compatibility headers and adds required Anthropic request metadata |
 | Codex | Uses the built-in Codex Rust CLI compatibility headers |
-| Custom | Uses a reusable JSON header set created in the header-profile panel |
+| Antigravity CLI | Uses built-in Antigravity CLI identity headers with the existing Gemini endpoint and authentication |
+| Custom | Uses a reusable name/value profile created in header management |
 
-Built-in profiles live in `presets/builtin-client-headers.ts` and contain no authentication material. Machine-local captures take precedence when present. Codex uses the `codex_cli_rs` identity, with fields based on [codex-proxy-rs](https://github.com/zyycn/codex-proxy-rs).
+Built-in profiles live in `presets/builtin-client-headers.ts` and contain no authentication material. Selecting a built-in profile saves only the choice; requests use the plugin's definitions directly. Update the plugin and run `/reload` to use its latest fields. Claude Code's stable identity fields come from local captures of the real client. Codex's `codex_cli_rs` and Antigravity's `antigravity/cli` profiles follow [codex-proxy-rs](https://github.com/zyycn/codex-proxy-rs), with versions checked against the official stable npm release and Antigravity CLI release manifest respectively.
+
+The Antigravity CLI profile supplies only its client-identity UA. It does not add OAuth, Cloud Code endpoints, or request-body wrappers. Gemini providers use it by default under Recommended; explicit Disabled or Custom selections keep their behavior.
 
 These headers only help API gateways that require a recognized client identity; they do not replace an API key. The public repository and npm package contain **no request-capture tooling, user captures, authentication headers, or machine-local state**. Disable identity headers or create a custom profile if a built-in profile does not fit your endpoint.
 
 Custom profiles reject authentication-related sensitive headers. Put authentication material in the provider's API-key setting instead.
 
+The list always includes read-only ClaudeCode, Codex, and Antigravity CLI profiles; press `Enter` to inspect their fields and `C` to copy one into a custom profile. You can also create a custom profile and use `T` to apply a built-in template. The saved copy is independent and does not follow plugin updates.
+Header management lists profile names, field counts, and referencing-provider counts, including providers with no models. Narrow layouts move IDs into the details. Press `N` to create a blank profile with an editable, generated ID. Press `A`, enter the header name, `Enter`, value, and `Enter`. Existing fields open directly on the value; `Tab` switches name/value. `D` only deletes the selected header field, `T` applies a template, and `J` opens bulk JSON. All paths edit the same draft; `Ctrl+S` saves it. Names are checked case-insensitively for conflicts; invalid input is retained with an error. Deleting a whole profile lists affected providers before reverting them to automatic headers.
+
 Explicit native headers override built-in templates; selecting a custom profile gives its values final priority. Header names are merged case-insensitively. Custom `anthropic-beta` lists are preserved in full, including when Adaptive Thinking is enabled.
 
-Generated-header snapshots follow the models actually rewritten; saving another model does not update an untouched model's snapshot. When no source record exists, only fields matching the current profile are recorded. Older values of uncertain origin remain native overrides and are not automatically removed by historical value or header name. **Disabled** therefore does not remove those overrides; inspect them before editing `models.json` manually.
+Built-in identity headers are not copied into `models.json`; native paths without the extension do not receive them. Explicit user headers and custom profiles remain persisted. Migration removes a built-in field only when an existing source record proves ownership and its value has not been edited, and removes legacy capture caches. Untracked fields are preserved without guessing ownership from header names or current templates. Custom-profile copies retain source records so updates and deletion can synchronize them.
 
 ## Configuration files
 
@@ -281,7 +198,7 @@ Plugin configuration writes are serialized with a cross-process lock, and `enabl
 
 The configuration lock records both PID and system process start time to detect PID reuse; elapsed lock age never evicts an active owner. A failed identity query does not reclaim a potentially active lock, and writes cannot acquire a lock without verifying their own process identity. Queries use `pwsh` on Windows, `/proc` on Linux, and `/bin/ps` on macOS. The current process identity is cached within that process.
 
-Older endpoint configurations migrate to v5 metadata while preserving their final chat addresses. A pre-migration snapshot of both files is stored as `base-url-v5-*.json` in the extension configuration directory. These snapshots contain raw configuration and must be protected like credential files. A rollback requires restoring the matching code, `models.json`, and `state.json` together.
+Older configurations migrate to v6 metadata, preserving final chat addresses and removing persisted built-in header copies. A pre-migration snapshot of both files is stored as `configuration-v6-*.json` in the extension configuration directory. These snapshots contain raw configuration and must be protected like credential files. A rollback requires restoring the matching code, `models.json`, and `state.json` together.
 
 ## Secrets and security
 
@@ -311,7 +228,7 @@ Additional considerations:
 | `@earendil-works/pi-tui` | `>=0.75.0` |
 | Runtime mode | `/model-manager` requires the Pi TUI |
 
-Pi `0.87.0` is the API floor for `agent_before_settle`, not a claim of compatibility verified across every release. Current real-host checks target Pi `1.5.2`; earlier releases have not been individually verified.
+Pi `0.87.0` is the API floor for `agent_before_settle`, not a claim of compatibility verified across every release. Current real-host checks target Pi `1.7.0`; earlier releases have not been individually verified.
 
 The TUI copy defaults to Simplified Chinese; press `L` on the dashboard to switch to English.
 
@@ -326,7 +243,7 @@ pi -e .
 
 Pi loads the TypeScript entry point directly; no separate build step is required. Do not commit `state.json`, `bootstrap-meta.json`, `node_modules`, or request-capture data.
 
-Tests have separate stub and real-host entry points. The current real-host verification baseline is Pi `1.5.2`:
+Tests have separate stub and real-host entry points. The current real-host verification baseline is Pi `1.7.0`:
 
 ```bash
 npm test

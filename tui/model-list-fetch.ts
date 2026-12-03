@@ -6,10 +6,10 @@ import { formatUnknownError } from "../common.ts";
 import { t } from "../i18n.ts";
 import { openTemporaryLocalProxyRoute, type TemporaryLocalProxyRoute } from "../local-proxy-service.ts";
 import { mergeModelRequestHeaders } from "../presets/client-headers.ts";
-import { buildModelRequestHeaders } from "../provider-registrar.ts";
+import { buildModelRequestHeaders } from "../model-request-headers.ts";
 import { appendUrlPath, resolveRuntimeBaseUrl, validateRequestBaseUrl } from "../runtime-base-url.ts";
 import { isSensitiveHeaderName, redactSensitiveText } from "../sensitive-redaction.ts";
-import type { ApiKind, BuiltInClientHeaderProfileId, ClientHeaderProfileId, CompatSettings, ModelListFetchOutcome, StoredClientHeaderCapture } from "../types.ts";
+import type { ApiKind, ClientHeaderProfileId, ModelListFetchOutcome } from "../types.ts";
 import { extractValidatedModelIds, readBoundedResponseText } from "./model-list-validation.ts";
 
 const MODEL_LIST_TIMEOUT_MS = 10_000;
@@ -167,7 +167,6 @@ export interface FetchModelIdsParams {
 	providerManaged?: boolean;
 	providerHeaders?: Record<string, string>;
 	modelHeaders?: Record<string, string>;
-	compat?: CompatSettings;
 	api: ApiKind;
 	baseUrl: string;
 	apiKey: string;
@@ -176,7 +175,6 @@ export interface FetchModelIdsParams {
 	customClientHeaders: Record<string, string>;
 	httpProxyEnabled: boolean;
 	httpProxyUrl: string;
-	clientHeaderCaptures?: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>>;
 }
 
 async function fetchModelIdsWithSignal(
@@ -191,13 +189,11 @@ async function fetchModelIdsWithSignal(
 			api: params.api,
 			managed: params.providerManaged ?? true,
 			headers: params.providerHeaders,
-			compat: params.compat,
 			clientHeaderProfile: params.clientHeaderProfile,
 			customClientHeaders: params.customClientHeaders,
 		},
 		{ headers: params.modelHeaders },
 		{},
-		params.clientHeaderCaptures ?? {},
 	);
 	const auth = await resolveFetchAuth(params, modelHeaders, signal);
 	redactionSecrets.push(...auth.redactionSecrets);

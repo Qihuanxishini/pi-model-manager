@@ -47,7 +47,7 @@ const API_KINDS = new Set<ApiKind>(["openai-completions", "openai-responses", "a
 const INPUT_KINDS = new Set<ModelInputKind>(["text", "image"]);
 
 function createEmptyStateDocument(): StateDocument {
-	return { version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {}, clientHeaderCaptures: {} };
+	return { version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {} };
 }
 
 function asApiKind(value: unknown): ApiKind | undefined {
@@ -126,18 +126,13 @@ function buildStoredModelFromModelsJson(
 	const explicitApi = typeof model.api === "string" && model.api ? model.api : undefined;
 	const effectiveApi = asApiKind(explicitApi) ?? providerApi;
 	const modelCompat = model.compat ? cloneJson(model.compat) : undefined;
-	const profileHeaders = managed
-		? getClientHeadersForProfile(
-			clientHeaderProfile,
-			effectiveApi,
-			customClientHeaders,
-			metadata.clientHeaderCaptures,
-		)
+	const customHeaders = managed && clientHeaderProfile === "custom"
+		? getClientHeadersForProfile("custom", effectiveApi, customClientHeaders)
 		: undefined;
 	const modelMetadata = metadata.models[getFullModelId(providerId, model.id)];
 	const nativeHeaders = managed
 		? stripProviderInheritedHeaders(stripManagedClientHeaders(model.headers,
-			modelMetadata?.generatedClientHeaders ?? profileHeaders), providerHeaders)
+			modelMetadata?.generatedClientHeaders ?? customHeaders), providerHeaders)
 		: cloneStringRecord(model.headers);
 	const stored: StoredModel = {
 		id: model.id,
@@ -177,8 +172,8 @@ async function buildStoredProviderFromModelsJson(
 	metadata: MetadataDocument,
 	requirePluginManagedProviderMarker: boolean,
 ): Promise<StoredProvider | undefined> {
-	const rawModels = entry.models ?? [];
-	if (rawModels.length === 0) return undefined;
+	const rawModels = entry.models;
+	if (!rawModels) return undefined;
 
 	const firstModel = rawModels[0];
 	const builtInDefaults = await getBuiltinProviderDefaults(providerId);
@@ -211,7 +206,7 @@ async function buildStoredProviderFromModelsJson(
 			metadata,
 		))
 		.filter((model): model is StoredModel => Boolean(model));
-	if (models.length === 0) return undefined;
+	if (rawModels.length > 0 && models.length === 0) return undefined;
 
 	const provider: StoredProvider = {
 		name: entry.name || providerId,
@@ -265,7 +260,6 @@ export async function buildStateDocumentFromModelsJson(
 			.filter(([, provider]) => provider.managed)
 			.map(([providerId]) => providerId),
 		requestHeaderProfiles: metadata.requestHeaderProfiles,
-		clientHeaderCaptures: metadata.clientHeaderCaptures,
 	};
 }
 

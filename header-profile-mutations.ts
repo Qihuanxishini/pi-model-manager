@@ -7,22 +7,11 @@ import { persistManagedConfiguration } from "./configuration-persistence.ts";
 import { t } from "./i18n.ts";
 import { formatUnknownError } from "./common.ts";
 import { reconcileProvider } from "./provider-registrar.ts";
-import { deleteRequestHeaderProfileFromDocument, upsertRequestHeaderProfileInDocument, validateRequestHeaderProfileDraft } from "./state-document.ts";
-import type { RequestHeaderProfileDraft, StateDocument, StoredProvider } from "./types.ts";
+import { deleteRequestHeaderProfileFromDocument, findRequestHeaderProfileProviders, upsertRequestHeaderProfileInDocument, validateRequestHeaderProfileDraft } from "./state-document.ts";
+import type { ConfigurationChangeResult, RequestHeaderProfileDraft, StateDocument } from "./types.ts";
 
-function providerReferencesProfile(provider: StoredProvider, profileId: string): boolean {
-	return provider.requestHeaderProfileId === profileId
-		|| provider.models.some((model) => model.requestHeaderProfileId === profileId);
-}
-
-function findProfileProviderIds(
-	document: StateDocument,
-	profileIds: string[],
-): string[] {
-	const ids = new Set(profileIds);
-	return Object.entries(document.providers)
-		.filter(([, provider]) => provider.managed && [...ids].some((profileId) => providerReferencesProfile(provider, profileId)))
-		.map(([providerId]) => providerId);
+function findProfileProviderIds(document: StateDocument, profileIds: string[]): string[] {
+	return [...new Set(profileIds.flatMap((id) => findRequestHeaderProfileProviders(document, id)))];
 }
 
 async function refreshProfileProviders(pi: ExtensionAPI, document: StateDocument, providerIds: string[]): Promise<string[]> {
@@ -31,7 +20,7 @@ async function refreshProfileProviders(pi: ExtensionAPI, document: StateDocument
 		const provider = document.providers[providerId];
 		if (!provider) continue;
 		try {
-			await reconcileProvider(pi, providerId, provider, document.requestHeaderProfiles, document.clientHeaderCaptures);
+			await reconcileProvider(pi, providerId, provider, document.requestHeaderProfiles);
 		} catch (error) {
 			warnings.push(`${providerId}: ${formatUnknownError(error)}`);
 		}
@@ -39,28 +28,15 @@ async function refreshProfileProviders(pi: ExtensionAPI, document: StateDocument
 	return warnings;
 }
 
-function notifyHeaderProfileRefresh(
-	ctx: ExtensionCommandContext,
-	successMessage: string,
-	warnings: string[],
-): void {
-	if (warnings.length === 0) {
-		ctx.ui.notify(successMessage, "info");
-		return;
-	}
-	ctx.ui.notify(t("{successMessage}，但以下接入未能刷新，已保留上一版 runtime：\n- {warnings}", { successMessage, warnings: warnings.join("\n- ") }), "warning");
-}
-
 export async function saveRequestHeaderProfileConfiguration(
 	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
-	_state: StateDocument,
 	draft: RequestHeaderProfileDraft,
 	oldProfileId: string | undefined,
-): Promise<void> {
+): Promise<ConfigurationChangeResult> {
 	const profileId = draft.profileId.trim();
 	let affectedProviderIds: string[] = [];
-	const nextState = await persistManagedConfiguration(ctx, (latest) => {
+	const result = await persistManagedConfiguration(ctx, (latest) => {
 		if (oldProfileId && !latest.requestHeaderProfiles[oldProfileId]) {
 			throw new Error(t("请求头不存在：{profileId}", { profileId: oldProfileId }));
 		}
@@ -73,18 +49,17 @@ export async function saveRequestHeaderProfileConfiguration(
 			removedProviderIds: [],
 		};
 	});
-	const warnings = await refreshProfileProviders(pi, nextState, affectedProviderIds);
-	notifyHeaderProfileRefresh(ctx, t("已保存请求头 {profileId}", { profileId: draft.profileId.trim() }), warnings);
+	result.warnings.push(...await refreshProfileProviders(pi, result.document, affectedProviderIds));
+	return { ...result, messages: [t("已保存请求头 {profileId}", { profileId })] };
 }
 
 export async function deleteRequestHeaderProfileConfiguration(
 	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
-	_state: StateDocument,
 	profileId: string,
-): Promise<void> {
+): Promise<ConfigurationChangeResult> {
 	let affectedProviderIds: string[] = [];
-	const nextState = await persistManagedConfiguration(ctx, (latest) => {
+	const result = await persistManagedConfiguration(ctx, (latest) => {
 		affectedProviderIds = findProfileProviderIds(latest, [profileId]);
 		return {
 			document: deleteRequestHeaderProfileFromDocument(latest, profileId),
@@ -92,6 +67,6 @@ export async function deleteRequestHeaderProfileConfiguration(
 			removedProviderIds: [],
 		};
 	});
-	const warnings = await refreshProfileProviders(pi, nextState, affectedProviderIds);
-	notifyHeaderProfileRefresh(ctx, t("已删除请求头 {profileId}", { profileId }), warnings);
+	result.warnings.push(...await refreshProfileProviders(pi, result.document, affectedProviderIds));
+	return { ...result, messages: [t("已删除请求头 {profileId}", { profileId })] };
 }

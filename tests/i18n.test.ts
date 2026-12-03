@@ -21,7 +21,6 @@ const {
 } = await import("../ui-language-settings.ts");
 const {
 	formatModelListHeader,
-	formatProviderConsoleHeader,
 } = await import("../tui/ui-helpers.ts");
 
 const provider = {
@@ -56,13 +55,9 @@ test("英文模式覆盖表格文本", () => {
 	setUiLanguage("en");
 	assert.equal(t("已保存接入 {providerId}", { providerId: "demo" }), "Saved provider demo");
 	for (const width of [60, 80, 100]) {
-		const providerHeader = formatProviderConsoleHeader(width);
 		const modelHeader = formatModelListHeader(provider, width);
-		assert.ok(visibleWidth(providerHeader) <= width, `${width} 列英文 Provider 表头溢出`);
 		assert.ok(visibleWidth(modelHeader) <= width, `${width} 列英文 Model 表头溢出`);
 	}
-	assert.match(formatProviderConsoleHeader(100), /Provider/);
-	assert.doesNotMatch(formatProviderConsoleHeader(100), /接入/);
 	assert.match(formatModelListHeader(provider, 100), /Model ID/);
 });
 

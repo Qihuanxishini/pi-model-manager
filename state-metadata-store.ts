@@ -2,26 +2,24 @@
 //
 // state.json 持久层：负责插件私有元数据的原子读写和 schema 边界校验。
 // 模型定义的唯一权威源是 Pi 原生 models.json；这里仅保存请求头 profile、
-// profile 库、抓包缓存和 OpenAI Responses service_tier 等原生字段无法表达的元数据。
+// profile 库和 OpenAI Responses service_tier 等原生字段无法表达的元数据。
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { cloneJson, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
 import { readStableTextFileSnapshot, type FileSignature } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
-import { getClientHeadersForProfile, mergeModelRequestHeaders, resolveClientHeaderProfile, resolveProviderCustomHeaders } from "./presets/client-headers.ts";
+import { getGeneratedCustomHeaders } from "./model-request-headers.ts";
+import { mergeModelRequestHeaders } from "./presets/client-headers.ts";
 import type { ModelsJsonDocument } from "./models-json-manager.ts";
-import { getGeneratedCodexClientHeaders } from "./presets/codex-client-headers.ts";
 import { fromNativeBaseUrl, toNativeBaseUrl } from "./runtime-base-url.ts";
 import type {
 	ApiKind,
-	BuiltInClientHeaderProfileId,
 	ClientHeaderProfileId,
 	CompatSettings,
 	ModelInputKind,
 	OpenAIServiceTier,
 	StateDocument,
-	StoredClientHeaderCapture,
 	StoredModel,
 	StoredProvider,
 	StoredRequestHeaderProfile,
@@ -35,8 +33,7 @@ export const STATE_PATH = join(STATE_DIR, "state.json");
 export const CONFIGURATION_TRANSACTION_PATH = join(STATE_DIR, "config-transaction.json");
 
 const API_KINDS = new Set<ApiKind>(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]);
-const CLIENT_HEADER_PROFILE_IDS = new Set<ClientHeaderProfileId>(["recommended", "disabled", "claude-code", "codex-cli", "custom"]);
-const BUILT_IN_CLIENT_HEADER_PROFILE_IDS = new Set<BuiltInClientHeaderProfileId>(["claude-code", "codex-cli"]);
+const CLIENT_HEADER_PROFILE_IDS = new Set<ClientHeaderProfileId>(["recommended", "disabled", "claude-code", "codex-cli", "antigravity-cli", "custom"]);
 const RESERVED_REQUEST_HEADER_PROFILE_IDS = new Set(["claude-code", "codex-cli", "claude-code-live", "codex-cli-live"]);
 const INPUT_KINDS = new Set<ModelInputKind>(["text", "image"]);
 const THINKING_LEVELS = new Set(Object.freeze(["off", "minimal", "low", "medium", "high", "xhigh", "max"]));
@@ -60,13 +57,12 @@ interface ModelMetadata {
 }
 
 export interface MetadataDocument {
-	version: 4 | 5;
+	version: 4 | 5 | 6;
 	/** 明确由插件创建或接管的 Provider ID。 */
 	managedProviderIds: string[];
 	providers: Record<string, ProviderMetadata>;
 	models: Record<string, ModelMetadata>;
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>;
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>>;
 }
 
 interface HeaderSnapshotSource {
@@ -79,6 +75,7 @@ export interface ParsedMetadataStateFile {
 	metadata: MetadataDocument;
 	legacyProviders: StateDocument["providers"];
 	requirePluginManagedProviderMarker: boolean;
+	hasLegacyClientHeaderCaptures: boolean;
 }
 
 export interface MetadataStateSnapshot extends ParsedMetadataStateFile {
@@ -88,7 +85,7 @@ export interface MetadataStateSnapshot extends ParsedMetadataStateFile {
 }
 
 export function createEmptyMetadata(): MetadataDocument {
-	return { version: 5, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} };
+	return { version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} };
 }
 function fail(path: string, message: string): never {
 	throw new Error(t("state.json {path}: {message}", { path, message }));
@@ -309,21 +306,19 @@ function inferProviderHeaderProfile(models: StoredModel[]): HeaderProfileSelecti
 	) ?? selections[0] ?? { clientHeaderProfile: "recommended" };
 }
 
-function readStoredProvider(raw: unknown, path: string, managed: boolean): StoredProvider {
+function readStoredProvider(raw: unknown, path: string): StoredProvider {
 	if (!isObjectRecord(raw)) fail(path, t("必须是对象"));
 	const models = raw.models;
 	if (!Array.isArray(models)) fail(`${path}.models`, t("必须是数组"));
 	const storedModels = models.map((model, index) => readStoredModel(model, `${path}.models[${index}]`));
 	const inferredProfile = inferProviderHeaderProfile(storedModels);
-	const clientHeaderProfile = managed
-		? readOptionalClientHeaderProfile(raw, "clientHeaderProfile", path) ?? inferredProfile.clientHeaderProfile
-		: "disabled";
+	const clientHeaderProfile = readOptionalClientHeaderProfile(raw, "clientHeaderProfile", path) ?? inferredProfile.clientHeaderProfile;
 
 	const provider: StoredProvider = {
 		name: readRequiredString(raw, "name", path),
 		api: readApiKind(raw, "api", path),
 		baseUrl: readRequiredString(raw, "baseUrl", path),
-		managed,
+		managed: true,
 		clientHeaderProfile,
 		models: storedModels,
 	};
@@ -333,9 +328,9 @@ function readStoredProvider(raw: unknown, path: string, managed: boolean): Store
 	const authHeader = readOptionalBoolean(raw, "authHeader", path);
 	if (authHeader !== undefined) provider.authHeader = authHeader;
 	const requestHeaderProfileId = readOptionalString(raw, "requestHeaderProfileId", path) ?? inferredProfile.requestHeaderProfileId;
-	if (managed && clientHeaderProfile === "custom" && requestHeaderProfileId !== undefined) provider.requestHeaderProfileId = requestHeaderProfileId;
+	if (clientHeaderProfile === "custom" && requestHeaderProfileId !== undefined) provider.requestHeaderProfileId = requestHeaderProfileId;
 	const customClientHeaders = readOptionalStringRecord(raw, "customClientHeaders", path) ?? inferredProfile.customClientHeaders;
-	if (managed && clientHeaderProfile === "custom" && customClientHeaders) provider.customClientHeaders = customClientHeaders;
+	if (clientHeaderProfile === "custom" && customClientHeaders) provider.customClientHeaders = customClientHeaders;
 	const httpProxyEnabled = readOptionalBoolean(raw, "httpProxyEnabled", path);
 	if (httpProxyEnabled !== undefined) provider.httpProxyEnabled = httpProxyEnabled;
 	const httpProxyUrl = readOptionalString(raw, "httpProxyUrl", path);
@@ -355,14 +350,6 @@ function readRequestHeaderProfile(raw: unknown, path: string): StoredRequestHead
 	};
 }
 
-function readClientHeaderCapture(raw: unknown, path: string): StoredClientHeaderCapture {
-	if (!isObjectRecord(raw)) fail(path, t("必须是对象"));
-	return {
-		capturedAt: readRequiredString(raw, "capturedAt", path),
-		headers: readStringRecord(raw.headers, `${path}.headers`),
-	};
-}
-
 function readCommonMetadataFields(parsed: Record<string, unknown>, base: MetadataDocument): MetadataDocument {
 	const requestHeaderProfiles: MetadataDocument["requestHeaderProfiles"] = {};
 	const rawProfiles = parsed.requestHeaderProfiles;
@@ -376,25 +363,10 @@ function readCommonMetadataFields(parsed: Record<string, unknown>, base: Metadat
 		}
 	}
 
-	const clientHeaderCaptures: MetadataDocument["clientHeaderCaptures"] = {};
-	const rawCaptures = parsed.clientHeaderCaptures;
-	if (rawCaptures !== undefined) {
-		if (!isObjectRecord(rawCaptures)) fail(".clientHeaderCaptures", t("必须是对象"));
-		for (const [profileId, capture] of Object.entries(rawCaptures)) {
-			if (!BUILT_IN_CLIENT_HEADER_PROFILE_IDS.has(profileId as BuiltInClientHeaderProfileId)) {
-				fail(`.clientHeaderCaptures.${profileId}`, t("只能保存 ClaudeCode/Codex 内置 profile 的抓包数据"));
-			}
-			clientHeaderCaptures[profileId as BuiltInClientHeaderProfileId] = readClientHeaderCapture(
-				capture,
-				`.clientHeaderCaptures.${profileId}`,
-			);
-		}
-	}
 
 	return {
 		...base,
 		requestHeaderProfiles,
-		clientHeaderCaptures,
 	};
 }
 
@@ -429,15 +401,8 @@ function extractModelMetadata(model: StoredModel, provider: StoredProvider, stat
 	const api = model.api ?? provider.api;
 	if (toNativeBaseUrl(api, model.baseUrl ?? provider.baseUrl).anthropicApiRoot) metadata.anthropicApiRoot = true;
 	if (model.openAIServiceTier) metadata.openAIServiceTier = model.openAIServiceTier;
-	if (state) {
-		const headers = mergeModelRequestHeaders(undefined, getClientHeadersForProfile(provider.clientHeaderProfile, api,
-			resolveProviderCustomHeaders(provider, state.requestHeaderProfiles), state.clientHeaderCaptures)) ?? {};
-		const explicit = mergeModelRequestHeaders(provider.headers, model.headers) ?? {};
-		const profile = resolveClientHeaderProfile(provider.clientHeaderProfile, api);
-		metadata.generatedClientHeaders = profile === "codex-cli"
-			? getGeneratedCodexClientHeaders(headers, explicit)
-			: Object.fromEntries(Object.entries(headers).filter(([name]) => profile === "custom" || !Object.hasOwn(explicit, name.toLowerCase())));
-	}
+	const generated = state && getGeneratedCustomHeaders(provider, state.requestHeaderProfiles);
+	if (generated) metadata.generatedClientHeaders = generated;
 	return metadata;
 }
 
@@ -446,7 +411,6 @@ function extractMetadataFromLegacyState(legacy: StateDocument): MetadataDocument
 	metadata.version = 4;
 	metadata.managedProviderIds = Object.keys(legacy.providers);
 	metadata.requestHeaderProfiles = cloneJson(legacy.requestHeaderProfiles);
-	metadata.clientHeaderCaptures = cloneJson(legacy.clientHeaderCaptures);
 	for (const [providerId, provider] of Object.entries(legacy.providers)) {
 		metadata.providers[providerId] = extractProviderMetadata(provider);
 		for (const model of provider.models) {
@@ -463,11 +427,11 @@ function parseLegacyState(parsed: Record<string, unknown>): ParsedMetadataStateF
 	if (rawProviders !== undefined) {
 		if (!isObjectRecord(rawProviders)) fail(".providers", t("必须是对象"));
 		for (const [providerId, provider] of Object.entries(rawProviders)) {
-			providers[providerId] = readStoredProvider(provider, `.providers.${providerId}`, true);
+			providers[providerId] = readStoredProvider(provider, `.providers.${providerId}`);
 		}
 	}
 	const common = readCommonMetadataFields(parsed, createEmptyMetadata());
-	const legacy = { version: 2, providers, managedProviderIds: Object.keys(providers), requestHeaderProfiles: common.requestHeaderProfiles, clientHeaderCaptures: common.clientHeaderCaptures } satisfies StateDocument;
+	const legacy = { version: 2, providers, managedProviderIds: Object.keys(providers), requestHeaderProfiles: common.requestHeaderProfiles } satisfies StateDocument;
 	for (const provider of Object.values(providers)) {
 		provider.baseUrl = fromNativeBaseUrl(provider.api, provider.baseUrl, false, true);
 	}
@@ -475,12 +439,13 @@ function parseLegacyState(parsed: Record<string, unknown>): ParsedMetadataStateF
 		metadata: extractMetadataFromLegacyState(legacy),
 		legacyProviders: providers,
 		requirePluginManagedProviderMarker: false,
+		hasLegacyClientHeaderCaptures: Object.hasOwn(parsed, "clientHeaderCaptures"),
 	};
 }
 
 function parseMetadataState(parsed: Record<string, unknown>): ParsedMetadataStateFile {
 	const metadata = readCommonMetadataFields(parsed, createEmptyMetadata());
-	metadata.version = parsed.version === 5 ? 5 : 4;
+	metadata.version = parsed.version === 6 ? 6 : parsed.version === 5 ? 5 : 4;
 	const rawProviders = parsed.providers;
 	if (rawProviders !== undefined) {
 		if (!isObjectRecord(rawProviders)) fail(".providers", t("必须是对象"));
@@ -507,14 +472,15 @@ function parseMetadataState(parsed: Record<string, unknown>): ParsedMetadataStat
 	return {
 		metadata,
 		legacyProviders: {},
-		requirePluginManagedProviderMarker: parsed.version === 4 || parsed.version === 5,
+		requirePluginManagedProviderMarker: parsed.version === 4 || parsed.version === 5 || parsed.version === 6,
+		hasLegacyClientHeaderCaptures: Object.hasOwn(parsed, "clientHeaderCaptures"),
 	};
 }
 
 function parseStateFile(source: string): ParsedMetadataStateFile {
 	const parsed = JSON.parse(stripJsonNoise(source));
 	if (!isObjectRecord(parsed)) fail("", t("根节点必须是对象"));
-	if (parsed.version === 5 || parsed.version === 4 || parsed.version === 3 || parsed.version === 2) return parseMetadataState(parsed);
+	if (parsed.version === 6 || parsed.version === 5 || parsed.version === 4 || parsed.version === 3 || parsed.version === 2) return parseMetadataState(parsed);
 	if (parsed.version === undefined || parsed.version === 1) return parseLegacyState(parsed);
 	fail(".version", t("不支持的版本：{version}", { version: String(parsed.version) }));
 }
@@ -522,7 +488,7 @@ function parseStateFile(source: string): ParsedMetadataStateFile {
 export async function readMetadataStateSnapshot(): Promise<MetadataStateSnapshot> {
 	const snapshot = await readStableTextFileSnapshot(STATE_PATH);
 	const parsed = snapshot.source === undefined
-		? { metadata: createEmptyMetadata(), legacyProviders: {}, requirePluginManagedProviderMarker: true }
+		? { metadata: createEmptyMetadata(), legacyProviders: {}, requirePluginManagedProviderMarker: true, hasLegacyClientHeaderCaptures: false }
 		: parseStateFile(snapshot.source);
 	return { ...parsed, source: snapshot.source, signature: snapshot.signature, contentHash: snapshot.contentHash };
 }
@@ -533,7 +499,6 @@ function extractMetadata(state: StateDocument, source?: HeaderSnapshotSource): M
 		.filter(([, provider]) => provider.managed)
 		.map(([providerId]) => providerId);
 	metadata.requestHeaderProfiles = cloneJson(state.requestHeaderProfiles);
-	metadata.clientHeaderCaptures = cloneJson(state.clientHeaderCaptures);
 	for (const [providerId, provider] of Object.entries(state.providers)) {
 		if (!provider.managed) continue;
 		const providerMetadata = extractProviderMetadata(provider);
@@ -542,7 +507,7 @@ function extractMetadata(state: StateDocument, source?: HeaderSnapshotSource): M
 		for (const model of provider.models) {
 			const fullId = getFullModelId(providerId, model.id);
 			const modelMetadata = extractModelMetadata(model, provider, state);
-			if (source && !source.isModelRewritten(providerId, model.id)) {
+			if (provider.clientHeaderProfile === "custom" && source && !source.isModelRewritten(providerId, model.id)) {
 				// [喵喵喵]: 定点保存不得用新画像重算未改写模型的来源；无记录时仅认领当前画像的同值字段。
 				const generated = source.previous.models[fullId]?.generatedClientHeaders ?? modelMetadata.generatedClientHeaders ?? {};
 				const persisted = mergeModelRequestHeaders(undefined, persistedModels.get(model.id)?.headers) ?? {};

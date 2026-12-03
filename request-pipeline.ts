@@ -11,6 +11,7 @@ import { normalizeManagedOpenAIResponsesPayload } from "./openai-responses-paylo
 import { createOpenAIResponsesRecovery } from "./openai-responses-recovery.ts";
 import { injectOpenAIServiceTier } from "./openai-service-tier.ts";
 import { readCachedState } from "./state-cache.ts";
+import { applyBuiltinRequestHeaders, resolveManagedModelApi } from "./model-request-headers.ts";
 import type { StateDocument } from "./types.ts";
 
 
@@ -50,6 +51,7 @@ const REQUEST_TRANSFORMS: RequestTransform[] = [
 
 export interface RequestPipeline {
 	transform(payload: unknown, ctx: ExtensionContext): Promise<unknown | undefined>;
+	transformHeaders(headers: Record<string, string | null>, ctx: ExtensionContext): Promise<void>;
 	beginActivity(): void;
 	recover(event: AgentBeforeSettleEvent, ctx: ExtensionContext): Promise<BoundaryResult | undefined>;
 	observeResult(event: TurnEndEvent, ctx: ExtensionContext): void;
@@ -79,6 +81,14 @@ export function createRequestPipeline(): RequestPipeline {
 				if (ctx.hasUI) ctx.ui.notify(`[pi-model-manager] ${t("跨资源自动恢复准备失败，未自动重试")}`, "warning");
 				return undefined;
 			}
+		},
+		async transformHeaders(headers, ctx) {
+			if (!ctx.model) return;
+			const state = await readCachedState();
+			const provider = state.providers[ctx.model.provider];
+			const model = provider?.models.find((entry) => entry.id === ctx.model!.id);
+			if (!provider?.managed || !model || (model.api ?? provider.api) !== ctx.model.api) return;
+			applyBuiltinRequestHeaders(headers, provider, resolveManagedModelApi(model.api, provider.api));
 		},
 		async transform(initialPayload, ctx) {
 			// [喵喵喵]: 配置读取失败也不能沿用旧请求快照；这里只开始新请求，不清理待确认的恢复结果。

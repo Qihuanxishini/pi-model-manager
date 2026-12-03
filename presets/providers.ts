@@ -5,8 +5,6 @@ import { resolveProviderDraftBaseUrl } from "../runtime-base-url.ts";
 
 export interface ProviderPreset {
 	api: ApiKind;
-	label: string;
-	shortLabel: string;
 	defaultProviderName: string;
 	baseUrl: string;
 	apiKey: string;
@@ -20,8 +18,6 @@ export interface ProviderPreset {
 const PROVIDER_PRESETS: ProviderPreset[] = [
 	{
 		api: "openai-responses",
-		label: "OpenAI Responses — instructions / input",
-		shortLabel: "OpenAI Responses",
 		defaultProviderName: "openai-responses",
 		baseUrl: "https://api.openai.com/v1",
 		apiKey: "$OPENAI_API_KEY",
@@ -33,8 +29,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
 	},
 	{
 		api: "openai-completions",
-		label: "OpenAI Chat Completions — OpenAI-compatible",
-		shortLabel: "OpenAI Chat",
 		defaultProviderName: "openai-chat",
 		baseUrl: "https://api.openai.com/v1",
 		apiKey: "$OPENAI_API_KEY",
@@ -46,8 +40,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
 	},
 	{
 		api: "anthropic-messages",
-		label: "Anthropic Messages — Claude thinking",
-		shortLabel: "Anthropic Messages",
 		defaultProviderName: "anthropic",
 		baseUrl: "https://api.anthropic.com/v1",
 		apiKey: "$ANTHROPIC_API_KEY",
@@ -59,8 +51,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
 	},
 	{
 		api: "google-generative-ai",
-		label: "Google Generative AI — Gemini thinking",
-		shortLabel: "Google Generative AI",
 		defaultProviderName: "google",
 		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
 		apiKey: "$GEMINI_API_KEY",

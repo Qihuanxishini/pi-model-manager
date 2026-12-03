@@ -22,13 +22,9 @@ import {
 	verifyNativeModelAvailable,
 } from "./models-json-sync.ts";
 import { reconcileProvider, unregisterManagedProvider } from "./provider-registrar.ts";
-import { withModelRescue } from "./rescue.ts";
+import { withModelRescue, type RescueNotice } from "./rescue.ts";
 import { deleteModelFromDocument, deleteProviderFromDocument, getModelFullId, upsertModelInDocument, upsertProviderInDocument, validateModelDraft, validateProviderDraft } from "./state-document.ts";
-import type { StateDocument, StoredProvider } from "./types.ts";
-import type { createModelDraftForStoredProvider, createProviderDraft } from "./state-document.ts";
-
-type ProviderDraft = ReturnType<typeof createProviderDraft>;
-type ModelDraft = ReturnType<typeof createModelDraftForStoredProvider>;
+import type { ConfigurationChangeResult, ModelDraft, ProviderDraft, StateDocument } from "./types.ts";
 
 async function assertProviderIsEditable(providerId: string): Promise<void> {
 	if (await isBuiltinProviderId(providerId)) {
@@ -42,12 +38,12 @@ function formatEnableNote(mode: "all-enabled" | "updated" | "unchanged", scope?:
 	return t("已在 enabledModels 中");
 }
 
-async function notifyModelAvailability(
+async function synchronizeModelAvailability(
 	ctx: ExtensionCommandContext,
+	result: ConfigurationChangeResult,
 	providerId: string,
 	modelId: string,
 	replacedFullId?: string,
-	messagePrefix = t("已保存并启用模型"),
 ): Promise<void> {
 	const fullId = getModelFullId(providerId, modelId);
 	try {
@@ -55,35 +51,35 @@ async function notifyModelAvailability(
 		const verification = await verifyNativeModelAvailable(ctx, providerId, modelId);
 		const enableNote = formatEnableNote(enableOutcome.mode, enableOutcome.scope);
 		if (verification.ok) {
-			ctx.ui.notify(t("{messagePrefix} {fullId}（{availability}）", { messagePrefix, fullId, availability: enableNote }), "info");
+			result.messages[0] = t("{messagePrefix} {fullId}（{availability}）", { messagePrefix: t("已保存并启用模型"), fullId, availability: enableNote });
 		} else {
-			ctx.ui.notify(t("已保存模型 {fullId}，但启用校验有警告：\n- {warnings}", { fullId, warnings: verification.warnings.join("\n- ") }), "warning");
+			result.warnings.push(t("已保存模型 {fullId}，但启用校验有警告：\n- {warnings}", { fullId, warnings: verification.warnings.join("\n- ") }));
 		}
 	} catch (error) {
-		ctx.ui.notify(t("已保存模型 {fullId}，但启用同步/校验失败：{error}", { fullId, error: formatUnknownError(error) }), "warning");
+		result.warnings.push(t("已保存模型 {fullId}，但启用同步/校验失败：{error}", { fullId, error: formatUnknownError(error) }));
 	}
 }
 
-async function reconcilePersistedProviderRuntime(
-	pi: ExtensionAPI,
-	providerId: string,
-	provider: StoredProvider,
-	document: StateDocument,
-): Promise<void> {
+async function finishConfigurationChange(
+	result: ConfigurationChangeResult,
+	activate: () => Promise<RescueNotice | void>,
+): Promise<ConfigurationChangeResult> {
+	// [喵喵喵]: 落盘后只报告同步警告，不能再让调用方把已提交对象当作未保存的新草稿。
 	try {
-		await reconcileProvider(pi, providerId, provider, document.requestHeaderProfiles, document.clientHeaderCaptures);
+		const rescue = await activate();
+		if (rescue) (rescue.level === "warning" ? result.warnings : result.messages).push(rescue.message);
 	} catch (error) {
-		throw new Error(t("models.json/state.json 已保存，但当前会话接入刷新失败：{error}。可执行 /reload 重试。", { error: formatUnknownError(error) }));
+		result.warnings.push(t("配置已保存，但后续同步失败：{error}。可执行 /reload 重试。", { error: formatUnknownError(error) }));
 	}
+	return result;
 }
 
 export async function saveProviderConfiguration(
 	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
-	_state: StateDocument,
 	draft: ProviderDraft,
 	oldProviderId: string | undefined,
-): Promise<void> {
+): Promise<ConfigurationChangeResult> {
 	await assertProviderIsEditable(draft.providerId);
 	if (oldProviderId) await assertProviderIsEditable(oldProviderId);
 	const prepare = (latest: StateDocument) => {
@@ -96,52 +92,40 @@ export async function saveProviderConfiguration(
 		const document = upsertProviderInDocument(latest, oldProviderId, draft);
 		return { document, changedProviderIds: [draft.providerId], removedProviderIds: [] };
 	};
-	const nextState = oldProviderId && oldProviderId !== draft.providerId
+	const commit = oldProviderId && oldProviderId !== draft.providerId
 		? await persistProviderRenameConfiguration(ctx, prepare, oldProviderId, draft.providerId)
 		: await persistManagedConfiguration(ctx, prepare);
-	const stored = nextState.providers[draft.providerId]!;
-	const renamedCurrentModelId = oldProviderId
-		&& oldProviderId !== draft.providerId
-		&& ctx.model?.provider === oldProviderId
-		&& stored.models.some((model) => model.id === ctx.model?.id)
-		? ctx.model.id
-		: undefined;
-	await reconcilePersistedProviderRuntime(pi, draft.providerId, stored, nextState);
-	if (oldProviderId && oldProviderId !== draft.providerId) unregisterManagedProvider(pi, oldProviderId);
-
-	ctx.ui.notify(t("已保存接入 {providerId}", { providerId: draft.providerId }), "info");
-
-	if (oldProviderId && oldProviderId !== draft.providerId) {
-		try {
-			const outcome = await replaceProviderInEnabledModelsForNextPiStart(
-				ctx.cwd,
-				oldProviderId,
-				draft.providerId,
-			);
-			if (outcome.mode === "updated") {
-				ctx.ui.notify(outcome.scope === "project"
-					? t("已同步项目 enabledModels 中的接入重命名")
-					: t("已同步全局 enabledModels 中的接入重命名"), "info");
+	const result: ConfigurationChangeResult = { ...commit, messages: [t("已保存接入 {providerId}", { providerId: draft.providerId })] };
+	return finishConfigurationChange(result, async () => {
+		const nextState = result.document;
+		const stored = nextState.providers[draft.providerId]!;
+		const renamedCurrentModelId = oldProviderId && oldProviderId !== draft.providerId
+			&& ctx.model?.provider === oldProviderId && stored.models.some((model) => model.id === ctx.model?.id)
+			? ctx.model.id : undefined;
+		await reconcileProvider(pi, draft.providerId, stored, nextState.requestHeaderProfiles);
+		if (oldProviderId && oldProviderId !== draft.providerId) unregisterManagedProvider(pi, oldProviderId);
+		if (oldProviderId && oldProviderId !== draft.providerId) {
+			try {
+				const outcome = await replaceProviderInEnabledModelsForNextPiStart(ctx.cwd, oldProviderId, draft.providerId);
+				if (outcome.mode === "updated") result.messages.push(outcome.scope === "project"
+					? t("已同步项目 enabledModels 中的接入重命名") : t("已同步全局 enabledModels 中的接入重命名"));
+			} catch (error) {
+				result.warnings.push(t("接入已保存，但 enabledModels 同步失败：{error}", { error: formatUnknownError(error) }));
 			}
-		} catch (error) {
-			ctx.ui.notify(t("接入已保存，但 enabledModels 同步失败：{error}", { error: formatUnknownError(error) }), "warning");
+			return withModelRescue(ctx, pi, { providerId: oldProviderId }, {
+				reason: t("接入 {oldProviderId} 已重命名为 {providerId}", { oldProviderId, providerId: draft.providerId }),
+				preferred: renamedCurrentModelId ? { providerId: draft.providerId, modelId: renamedCurrentModelId } : undefined,
+			});
 		}
-		await withModelRescue(ctx, pi, { providerId: oldProviderId }, {
-			reason: t("接入 {oldProviderId} 已重命名为 {providerId}", { oldProviderId, providerId: draft.providerId }),
-			preferred: renamedCurrentModelId
-				? { providerId: draft.providerId, modelId: renamedCurrentModelId }
-				: undefined,
-		});
-	}
+	});
 }
 
 export async function saveModelConfiguration(
 	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
-	_state: StateDocument,
 	draft: ModelDraft,
 	replacedModelId: string | undefined,
-): Promise<void> {
+): Promise<ConfigurationChangeResult> {
 	await assertProviderIsEditable(draft.providerId);
 	const newModelId = draft.modelId.trim();
 	const prepare = (latest: StateDocument) => {
@@ -156,70 +140,40 @@ export async function saveModelConfiguration(
 	const oldFullId = replacedModelId && replacedModelId !== newModelId
 		? getModelFullId(draft.providerId, replacedModelId)
 		: undefined;
-	const nextState = oldFullId && replacedModelId
+	const commit = oldFullId && replacedModelId
 		? await persistModelRenameConfiguration(ctx, prepare, draft.providerId, replacedModelId, newModelId)
 		: await persistModelConfiguration(ctx, prepare, draft.providerId, newModelId);
-	const stored = nextState.providers[draft.providerId]!;
-	await reconcilePersistedProviderRuntime(pi, draft.providerId, stored, nextState);
-	const newFullId = getModelFullId(draft.providerId, newModelId);
-	await notifyModelAvailability(ctx, draft.providerId, newModelId, oldFullId);
-
-	if (oldFullId && replacedModelId) {
-		await withModelRescue(
-			ctx,
-			pi,
-			{ providerId: draft.providerId, modelId: replacedModelId },
-			{
-				reason: t("模型 {oldFullId} 已重命名为 {newFullId}", { oldFullId, newFullId }),
-				preferred: { providerId: draft.providerId, modelId: draft.modelId.trim() },
-			},
-		);
-	}
-}
-
-export async function saveNewProviderWithModelConfiguration(
-	pi: ExtensionAPI,
-	ctx: ExtensionCommandContext,
-	_providerState: StateDocument,
-	providerDraft: ProviderDraft,
-	modelDraft: ModelDraft,
-): Promise<void> {
-	await assertProviderIsEditable(providerDraft.providerId);
-	const prepare = (latest: StateDocument) => {
-		const providerErrors = validateProviderDraft(providerDraft, latest, new Set());
-		if (providerErrors.length > 0) throw new Error(providerErrors.join("\n"));
-		const withProvider = upsertProviderInDocument(latest, undefined, providerDraft);
-		const modelErrors = validateModelDraft(modelDraft, withProvider);
-		if (modelErrors.length > 0) throw new Error(modelErrors.join("\n"));
-		const document = upsertModelInDocument(withProvider, modelDraft);
-		return { document, changedProviderIds: [providerDraft.providerId], removedProviderIds: [] };
-	};
-	const nextState = await persistManagedConfiguration(ctx, prepare);
-	const stored = nextState.providers[providerDraft.providerId]!;
-	await reconcilePersistedProviderRuntime(pi, providerDraft.providerId, stored, nextState);
-	await notifyModelAvailability(ctx, providerDraft.providerId, modelDraft.modelId.trim(), undefined, t("已创建并启用模型"));
+	const result: ConfigurationChangeResult = { ...commit, messages: [t("已保存模型 {fullId}", { fullId: getModelFullId(draft.providerId, newModelId) })] };
+	return finishConfigurationChange(result, async () => {
+		const nextState = result.document;
+		await reconcileProvider(pi, draft.providerId, nextState.providers[draft.providerId]!, nextState.requestHeaderProfiles);
+		const newFullId = getModelFullId(draft.providerId, newModelId);
+		await synchronizeModelAvailability(ctx, result, draft.providerId, newModelId, oldFullId);
+		if (oldFullId && replacedModelId) return withModelRescue(ctx, pi, { providerId: draft.providerId, modelId: replacedModelId }, {
+			reason: t("模型 {oldFullId} 已重命名为 {newFullId}", { oldFullId, newFullId }),
+			preferred: { providerId: draft.providerId, modelId: newModelId },
+		});
+	});
 }
 
 export async function deleteProviderConfiguration(
 	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
 	providerId: string,
-	_provider: StoredProvider,
-): Promise<void> {
+): Promise<ConfigurationChangeResult> {
 	await assertProviderIsEditable(providerId);
-	await persistManagedConfiguration(ctx, (latest) => ({
+	const commit = await persistManagedConfiguration(ctx, (latest) => ({
 		document: deleteProviderFromDocument(latest, providerId),
 		changedProviderIds: [],
 		removedProviderIds: [providerId],
 	}));
-	try {
-		await removeProviderFromNextPiStart(ctx.cwd, providerId);
-	} catch (error) {
-		ctx.ui.notify(t("接入已删除，但 enabledModels 清理失败：{error}", { error: formatUnknownError(error) }), "warning");
-	}
-	unregisterManagedProvider(pi, providerId);
-	ctx.ui.notify(t("已删除接入 {providerId}", { providerId }), "info");
-	await withModelRescue(ctx, pi, { providerId }, { reason: t("接入 {providerId} 已删除", { providerId }) });
+	const result: ConfigurationChangeResult = { ...commit, messages: [t("已删除接入 {providerId}", { providerId })] };
+	return finishConfigurationChange(result, async () => {
+		try { await removeProviderFromNextPiStart(ctx.cwd, providerId); }
+		catch (error) { result.warnings.push(t("接入已删除，但 enabledModels 清理失败：{error}", { error: formatUnknownError(error) })); }
+		unregisterManagedProvider(pi, providerId);
+		return withModelRescue(ctx, pi, { providerId }, { reason: t("接入 {providerId} 已删除", { providerId }) });
+	});
 }
 
 export async function deleteModelConfiguration(
@@ -227,28 +181,24 @@ export async function deleteModelConfiguration(
 	ctx: ExtensionCommandContext,
 	providerId: string,
 	modelId: string,
-): Promise<void> {
+): Promise<ConfigurationChangeResult> {
 	await assertProviderIsEditable(providerId);
 	const fullId = getModelFullId(providerId, modelId);
-	const nextState = await persistModelDeletionConfiguration(ctx, (latest) => {
-		let document = deleteModelFromDocument(latest, providerId, modelId);
-		if ((document.providers[providerId]?.models.length ?? 0) === 0) {
-			document = deleteProviderFromDocument(document, providerId);
-		}
+	const commit = await persistModelDeletionConfiguration(ctx, (latest) => {
+		const document = deleteModelFromDocument(latest, providerId, modelId);
 		return {
 			document,
-			changedProviderIds: document.providers[providerId] ? [providerId] : [],
-			removedProviderIds: document.providers[providerId] ? [] : [providerId],
+			changedProviderIds: [providerId],
+			removedProviderIds: [],
 		};
 	}, providerId, modelId);
-	const stored = nextState.providers[providerId];
-	try {
-		await removeModelFromNextPiStart(ctx.cwd, fullId);
-	} catch (error) {
-		ctx.ui.notify(t("模型已删除，但 enabledModels 清理失败：{error}", { error: formatUnknownError(error) }), "warning");
-	}
-	if (stored) await reconcilePersistedProviderRuntime(pi, providerId, stored, nextState);
-	else unregisterManagedProvider(pi, providerId);
-	ctx.ui.notify(t("已删除模型 {fullId}", { fullId }), "info");
-	await withModelRescue(ctx, pi, { providerId, modelId }, { reason: t("模型 {fullId} 已删除", { fullId }) });
+	const result: ConfigurationChangeResult = { ...commit, messages: [t("已删除模型 {fullId}", { fullId })] };
+	return finishConfigurationChange(result, async () => {
+		const nextState = result.document;
+		const stored = nextState.providers[providerId];
+		try { await removeModelFromNextPiStart(ctx.cwd, fullId); }
+		catch (error) { result.warnings.push(t("模型已删除，但 enabledModels 清理失败：{error}", { error: formatUnknownError(error) })); }
+		if (stored) await reconcileProvider(pi, providerId, stored, nextState.requestHeaderProfiles);
+		return withModelRescue(ctx, pi, { providerId, modelId }, { reason: t("模型 {fullId} 已删除", { fullId }) });
+	});
 }

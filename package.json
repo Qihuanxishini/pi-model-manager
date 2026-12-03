@@ -1,6 +1,6 @@
 {
   "name": "pi-model-manager",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "description": "A TUI model and provider manager for Pi with native models.json persistence, request-header profiles, proxy routing, and protocol compatibility.",
   "type": "module",
   "engines": {
@@ -30,6 +30,7 @@
     "models-json-manager.ts",
     "models-json-sync.ts",
     "provider-registrar.ts",
+    "model-request-headers.ts",
     "provider-transport.ts",
     "local-proxy-service.ts",
     "request-pipeline.ts",

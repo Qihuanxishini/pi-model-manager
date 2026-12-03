@@ -14,7 +14,7 @@ export type ReasoningMode = "enabled" | "disabled";
 export type AnthropicThinkingProtocol = "adaptive" | "legacy";
 export type OpenAIChatCompatibilityMode = "standard" | "compatible";
 export type OpenAIResponsesStreamCompletionMode = "standard" | "terminal-event";
-export type BuiltInClientHeaderProfileId = "claude-code" | "codex-cli";
+export type BuiltInClientHeaderProfileId = "claude-code" | "codex-cli" | "antigravity-cli";
 export type ClientHeaderProfileId = "recommended" | "disabled" | BuiltInClientHeaderProfileId | "custom";
 export type CompatSettings = Record<string, unknown>;
 export type OpenAIServiceTier = "priority" | "ultrafast";
@@ -44,17 +44,12 @@ export interface StoredRequestHeaderProfile {
 	headers: Record<string, string>;
 }
 
-export interface StoredClientHeaderCapture {
-	capturedAt: string;
-	headers: Record<string, string>;
-}
-
 export interface StoredModel {
 	id: string;
 	/** 仅保存相对 provider 默认值的显式模型级覆盖。 */
 	api?: string;
 	baseUrl?: string;
-	/** 不含插件请求头 profile 所管理字段的原生模型请求头。 */
+	/** 用户显式模型请求头，不含插件生成的内置身份头。 */
 	headers?: Record<string, string>;
 	name?: string;
 	reasoning: boolean;
@@ -102,7 +97,6 @@ export interface StateDocument {
 	/** state.json 中明确由插件创建或接管的 Provider ID。 */
 	managedProviderIds: string[];
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>;
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>>;
 }
 
 // ========== TUI draft（可变中间态） ==========
@@ -124,17 +118,14 @@ export interface ProviderDraft {
 	customClientHeaders: Record<string, string>;
 	httpProxyEnabled: boolean;
 	httpProxyUrl: string;
-	selectedIndex: number;
 }
 
 export interface ModelDraft {
 	providerId: string;
-	providerName: string;
 	providerManaged: boolean;
-	/** 模型发现沿用的原生头与兼容参数，不作为表单可编辑字段。 */
+	/** 模型发现沿用的原生头，不作为表单可编辑字段。 */
 	providerHeaders?: Record<string, string>;
 	modelHeaders?: Record<string, string>;
-	compat?: CompatSettings;
 	api: ApiKind;
 	baseUrl: string;
 	apiKey: string;
@@ -152,17 +143,21 @@ export interface ModelDraft {
 	contextWindow: number;
 	maxTokens: number;
 	openAIServiceTier?: OpenAIServiceTier;
-	selectedIndex: number;
 }
 
 export interface RequestHeaderProfileDraft {
 	profileId: string;
 	profileName: string;
 	headers: Record<string, string>;
-	selectedIndex: number;
 }
 
 // ========== 异步流程结果 ==========
+
+export interface ConfigurationChangeResult {
+	document: StateDocument;
+	messages: string[];
+	warnings: string[];
+}
 
 export type ModelListFetchOutcome =
 	| { status: "loaded"; modelIds: string[] }

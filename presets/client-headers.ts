@@ -1,4 +1,4 @@
-// 客户端请求头：5 个模式（recommended / disabled / claude-code / codex-cli / custom）。
+// 客户端请求头：自动推荐、禁用、内置画像与自定义。
 // ClaudeCode profile 的 body metadata 信号由 ../claude-code-compat.ts 在请求发送前补齐。
 //
 // [喵喵喵]: 内置值由私有抓包工具生成，公开插件不携带捕获能力 (2026-07-26)
@@ -6,13 +6,14 @@
 import { cloneStringRecord, hasStringRecordEntries } from "../common.ts";
 import { buildCodexClientHeaders } from "./codex-client-headers.ts";
 import { t } from "../i18n.ts";
-import type { ApiKind, BuiltInClientHeaderProfileId, ClientHeaderProfileId, StoredClientHeaderCapture, StoredRequestHeaderProfile } from "../types.ts";
-import { CLAUDE_CODE_CLIENT_HEADERS, CODEX_CLI_CLIENT_HEADERS } from "./builtin-client-headers.ts";
+import type { ApiKind, ClientHeaderProfileId, StoredRequestHeaderProfile } from "../types.ts";
+import { ANTIGRAVITY_CLI_CLIENT_HEADERS, CLAUDE_CODE_CLIENT_HEADERS, CODEX_CLI_CLIENT_HEADERS } from "./builtin-client-headers.ts";
 
 export function getClientHeaderProfileLabel(profile: ClientHeaderProfileId): string {
 	if (profile === "recommended") return t("自动推荐");
 	if (profile === "disabled") return t("不添加");
 	if (profile === "custom") return t("自定义请求头");
+	if (profile === "antigravity-cli") return "Antigravity CLI";
 	return profile === "claude-code" ? "ClaudeCode" : "Codex";
 }
 
@@ -28,7 +29,7 @@ export function mergeModelRequestHeaders(
 	return hasStringRecordEntries(merged) ? merged : undefined;
 }
 
-/** 读取 models.json 时剥离当前 profile 管理的字段，避免把生成值误当作用户原生 headers。 */
+/** 按来源记录剥离仍与生成值一致的字段，保留用户改写的值。 */
 export function stripManagedClientHeaders(
 	storedHeaders: Record<string, string> | undefined,
 	profileHeaders: Record<string, string> | undefined,
@@ -53,6 +54,7 @@ export function resolveProviderCustomHeaders(
 function getRecommendedClientHeaderProfile(api: ApiKind): ClientHeaderProfileId {
 	if (api === "anthropic-messages") return "claude-code";
 	if (api === "openai-completions" || api === "openai-responses") return "codex-cli";
+	if (api === "google-generative-ai") return "antigravity-cli";
 	return "disabled";
 }
 
@@ -64,23 +66,12 @@ export function getClientHeadersForProfile(
 	profile: ClientHeaderProfileId,
 	api: ApiKind,
 	customHeaders: Record<string, string>,
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>> = {},
 ): Record<string, string> | undefined {
 	const resolved = resolveClientHeaderProfile(profile, api);
 	if (resolved === "disabled") return undefined;
-	if (resolved === "claude-code") {
-		const headers = hasStringRecordEntries(clientHeaderCaptures[resolved]?.headers)
-			? clientHeaderCaptures[resolved]!.headers
-			: CLAUDE_CODE_CLIENT_HEADERS;
-		// [喵喵喵]: 显式 beta 会禁用 Pi 的协议能力推导；抓包缓存只提供身份字段，不重放其条件性 beta。
-		return Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== "anthropic-beta"));
-	}
-	if (resolved === "codex-cli") {
-		const headers = hasStringRecordEntries(clientHeaderCaptures[resolved]?.headers)
-			? clientHeaderCaptures[resolved]!.headers
-			: CODEX_CLI_CLIENT_HEADERS;
-		return buildCodexClientHeaders(headers);
-	}
+	if (resolved === "claude-code") return cloneStringRecord(CLAUDE_CODE_CLIENT_HEADERS);
+	if (resolved === "codex-cli") return buildCodexClientHeaders(CODEX_CLI_CLIENT_HEADERS);
+	if (resolved === "antigravity-cli") return cloneStringRecord(ANTIGRAVITY_CLI_CLIENT_HEADERS);
 	return hasStringRecordEntries(customHeaders) ? cloneStringRecord(customHeaders) : undefined;
 }
 export function getClientHeaderProfileDisplay(profile: ClientHeaderProfileId, api: ApiKind): string {

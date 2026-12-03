@@ -29,12 +29,10 @@ import {
 	type ModelsJsonModelEntry,
 	type ModelsJsonProviderEntry,
 } from "./models-json-manager.ts";
-import { buildModelRequestHeaders } from "./provider-registrar.ts";
+import { buildPersistedModelHeaders } from "./model-request-headers.ts";
 import { toNativeBaseUrl } from "./runtime-base-url.ts";
 import type {
-	BuiltInClientHeaderProfileId,
 	StateDocument,
-	StoredClientHeaderCapture,
 	StoredModel,
 	StoredProvider,
 	StoredRequestHeaderProfile,
@@ -77,7 +75,6 @@ function buildModelsJsonModelEntry(
 	provider: StoredProvider,
 	model: StoredModel,
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>,
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>>,
 	existing?: ModelsJsonModelEntry,
 ): ModelsJsonModelEntry {
 	const next: ModelsJsonModelEntry = existing ? { ...existing } : { id: model.id };
@@ -98,7 +95,7 @@ function buildModelsJsonModelEntry(
 	next.contextWindow = model.contextWindow;
 	next.maxTokens = model.maxTokens;
 	next.cost = copyCost(model.cost);
-	const headers = buildModelRequestHeaders(provider, model, requestHeaderProfiles, clientHeaderCaptures);
+	const headers = buildPersistedModelHeaders(provider, model, requestHeaderProfiles);
 	if (headers) next.headers = headers;
 	else delete next.headers;
 	if (model.compat) next.compat = copyRecord(model.compat);
@@ -109,7 +106,6 @@ function buildModelsJsonModelEntry(
 function buildModelsJsonProviderEntry(
 	provider: StoredProvider,
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile> = {},
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>> = {},
 	existing?: ModelsJsonProviderEntry,
 ): ModelsJsonProviderEntry {
 	const next: ModelsJsonProviderEntry = existing ? { ...existing } : {};
@@ -133,7 +129,6 @@ function buildModelsJsonProviderEntry(
 		provider,
 		model,
 		requestHeaderProfiles,
-		clientHeaderCaptures,
 		existingModels.get(model.id),
 	));
 	return markProviderEntryAsPluginManaged(next);
@@ -151,14 +146,13 @@ export function buildSynchronizedModelsDocument(
 	}
 	for (const providerId of [...new Set(changedProviderIds)]) {
 		const provider = document.providers[providerId];
-		if (!provider || provider.models.length === 0) {
+		if (!provider) {
 			nextDocument = deleteProviderInDoc(nextDocument, providerId);
 			continue;
 		}
 		const entry = buildModelsJsonProviderEntry(
 			provider,
 			document.requestHeaderProfiles,
-			document.clientHeaderCaptures,
 			nextDocument.providers[providerId],
 		);
 		nextDocument = setProviderInDoc(nextDocument, providerId, entry);
@@ -207,7 +201,6 @@ export function buildModelsDocumentWithSynchronizedModel(
 		provider,
 		model,
 		document.requestHeaderProfiles,
-		document.clientHeaderCaptures,
 		sourceModel,
 	);
 	return setModelInDoc(sourceDocument, providerId, entry, replacedModelId);
@@ -219,9 +212,16 @@ export function buildModelsDocumentWithoutModel(
 	providerId: string,
 	modelId: string,
 ): ModelsJsonDocument {
-	return document.providers[providerId]
-		? deleteModelInDoc(sourceDocument, providerId, modelId)
-		: deleteProviderInDoc(sourceDocument, providerId);
+	const provider = document.providers[providerId];
+	if (!provider) throw new Error(t("接入不存在：{providerId}", { providerId }));
+	const next = deleteModelInDoc(sourceDocument, providerId, modelId);
+	const entry = next.providers[providerId];
+	if (entry?.models?.length === 0) {
+		// [喵喵喵]: 原生接入可仅在模型上声明连接信息；删除末模型后须保留空接入的读取依据，不接管其他字段。
+		entry.api ??= provider.api;
+		entry.baseUrl ??= provider.managed ? toNativeBaseUrl(provider.api, provider.baseUrl).baseUrl : provider.baseUrl;
+	}
+	return next;
 }
 function splitThinkingSuffix(pattern: string): { base: string; suffix: string } {
 	const index = pattern.lastIndexOf(":");

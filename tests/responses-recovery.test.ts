@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test, { after } from "node:test";
-import { Key } from "@earendil-works/pi-tui";
 
 const agentDir = await mkdtemp(resolve(".test-responses-recovery-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -12,7 +11,6 @@ const { readState } = await import("../state-store.ts");
 const { invalidateStateCache } = await import("../state-cache.ts");
 const { createRequestPipeline } = await import("../request-pipeline.ts");
 const { createProviderDraft, createProviderDraftFromStored, upsertProviderInDocument } = await import("../state-document.ts");
-const { editProvider } = await import("../tui/editor-provider.ts");
 after(async () => { await rm(agentDir, { recursive: true, force: true }); });
 
 async function seed(enabled = true) {
@@ -178,22 +176,12 @@ test("已产生部分输出、服务端引用、store:true 和无可剥离 ID �
 	assert.match(h.notifications.at(-1)!.message, /已取消/);
 });
 
-test("接入开关默认关闭，TUI 可切换并保存；私有配置往返保真，关闭后不保存字段", async () => {
+test("接入开关默认关闭，私有配置往返保真，关闭后不保存字段", async () => {
 	await seed(false);
 	assert.equal(createProviderDraft().openAIResponsesAutoRecoveryEnabled, false);
 	const state = await readState();
 	const draft = createProviderDraftFromStored("gateway", state.providers.gateway!);
-	let menu: any;
-	const outcome = editProvider({ ui: { custom(factory: any) {
-		return new Promise((done) => { menu = factory({ requestRender() {} }, { fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text }, {}, done); });
-	} } } as any, draft, "编辑接入");
-	for (let index = 0; index < 5; index += 1) menu.handleInput(Key.down);
-	assert.match(menu.render(100).join("\n"), /跨资源自动恢复\s+◀ 关闭 ▶/);
-	menu.handleInput(Key.right);
-	assert.equal(draft.openAIResponsesAutoRecoveryEnabled, true);
-	assert.match(menu.render(100).join("\n"), /完整保留思维链/);
-	menu.handleInput(Key.ctrl("s"));
-	assert.equal((await outcome).action, "save");
+	draft.openAIResponsesAutoRecoveryEnabled = true;
 	const changed = upsertProviderInDocument(state, "gateway", draft);
 	const metadata = serializeMetadataState(changed);
 	assert.equal(JSON.parse(metadata).providers.gateway.openAIResponsesAutoRecoveryEnabled, true);

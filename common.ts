@@ -32,13 +32,16 @@ export function hasStringRecordEntries(record: Record<string, string> | undefine
 export function parseStringRecordJson(source: string, label: string): Record<string, string> {
 	const parsed = JSON.parse(stripJsonNoise(source));
 	if (!isObjectRecord(parsed)) throw new Error(t("{label} JSON 必须是对象", { label }));
-	const record: Record<string, string> = {};
+	const entries: [string, string][] = [];
+	const names = new Set<string>();
 	for (const [key, value] of Object.entries(parsed)) {
 		if (typeof value !== "string") throw new Error(t("{label} {key} 的值必须是字符串", { label, key }));
 		const trimmedKey = key.trim();
-		if (trimmedKey) record[trimmedKey] = value;
+		if (names.has(trimmedKey)) throw new Error(t("{label} 名称重复：{key}", { label, key: trimmedKey }));
+		names.add(trimmedKey);
+		entries.push([trimmedKey, value]);
 	}
-	return record;
+	return Object.fromEntries(entries);
 }
 
 export function stringifyJson(value: unknown): string {

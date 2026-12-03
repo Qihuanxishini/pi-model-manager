@@ -7,7 +7,7 @@ import type { StoredModel, StoredProvider } from "../types.ts";
 
 const agentDir = await mkdtemp(resolve(".test-request-boundaries-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
-const { buildModelRequestHeaders } = await import("../provider-registrar.ts");
+const { buildModelRequestHeaders } = await import("../model-request-headers.ts");
 const { STATE_DIR, STATE_PATH } = await import("../state-metadata-store.ts");
 const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
 const { invalidateStateCache } = await import("../state-cache.ts");
@@ -25,12 +25,12 @@ test("自定义 beta 保留原值，显式字段覆盖内置模板且同名头�
 		clientHeaderProfile: "recommended", headers: { "ANTHROPIC-BETA": "provider-beta", "User-Agent": "provider-client" },
 		models: [model], compat: { forceAdaptiveThinking: true },
 	};
-	const headers = buildModelRequestHeaders(provider, { ...model, headers: { "user-AGENT": "model-client" } }, {}, {})!;
+	const headers = buildModelRequestHeaders(provider, { ...model, headers: { "user-AGENT": "model-client" } }, {})!;
 	assert.equal(headers["user-agent"], "model-client");
 	assert.equal(headers["anthropic-beta"], "provider-beta");
 	provider.clientHeaderProfile = "custom";
 	provider.customClientHeaders = custom;
-	assert.equal(buildModelRequestHeaders(provider, model, {}, {})?.["anthropic-beta"], custom["Anthropic-Beta"]);
+	assert.equal(buildModelRequestHeaders(provider, model, {})?.["anthropic-beta"], custom["Anthropic-Beta"]);
 	assert.deepEqual(mergeModelRequestHeaders({ "X-Test": "default" }, { "x-test": "explicit" }), { "x-test": "explicit" });
 });
 

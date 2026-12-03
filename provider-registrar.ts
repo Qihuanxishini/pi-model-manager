@@ -4,16 +4,16 @@ import { isDeepStrictEqual } from "node:util";
 import { ModelRuntime, type ExtensionAPI, type ExtensionContext, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { lazyStream, type Provider } from "@earendil-works/pi-ai";
 import { isBuiltinProviderId } from "./builtin-model-catalog.ts";
-import { buildCodexClientHeaders } from "./presets/codex-client-headers.ts";
+import { resolveManagedModelApi } from "./model-request-headers.ts";
 import { mergeCompatSettings } from "./compat-settings.ts";
 import { formatUnknownError } from "./common.ts";
 import { t } from "./i18n.ts";
 import { removeProviderLocalProxyRoutes } from "./local-proxy-service.ts";
-import { getClientHeadersForProfile, mergeModelRequestHeaders, resolveClientHeaderProfile, resolveProviderCustomHeaders } from "./presets/client-headers.ts";
+import { mergeModelRequestHeaders } from "./presets/client-headers.ts";
 import { createProviderTransport } from "./provider-transport.ts";
 import { readCachedState } from "./state-cache.ts";
 import { resolveRuntimeBaseUrl } from "./runtime-base-url.ts";
-import type { ApiKind, BuiltInClientHeaderProfileId, StateDocument, StoredClientHeaderCapture, StoredModel, StoredProvider, StoredRequestHeaderProfile } from "./types.ts";
+import type { StateDocument, StoredModel, StoredProvider, StoredRequestHeaderProfile } from "./types.ts";
 
 type ProviderModelConfig = NonNullable<ProviderConfig["models"]>[number];
 const REGISTERED_PROVIDERS = new Map<string, ProviderRegistration>();
@@ -24,11 +24,7 @@ const emptyCredentialStore = {
 	async delete() {},
 };
 
-function buildProviderConfig(
-	provider: StoredProvider,
-	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile> = {},
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>> = {},
-): ProviderConfig {
+function buildProviderConfig(provider: StoredProvider): ProviderConfig {
 	const apiKey = provider.apiKey?.trim();
 	return {
 		name: provider.name,
@@ -37,14 +33,13 @@ function buildProviderConfig(
 		api: provider.api,
 		headers: mergeModelRequestHeaders(undefined, provider.headers),
 		authHeader: provider.authHeader,
-		models: provider.models.map((model) => buildModelConfig(provider, model, requestHeaderProfiles, clientHeaderCaptures)),
+		models: provider.models.map((model) => buildModelConfig(provider, model)),
 	};
 }
 
 interface ProviderRefreshSnapshot {
 	provider: StoredProvider | undefined;
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>;
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>>;
 }
 
 interface ProviderRegistration {
@@ -56,7 +51,6 @@ function createProviderRefreshSnapshot(
 	providerId: string,
 	providers: Record<string, StoredProvider>,
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>,
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>>,
 ): ProviderRefreshSnapshot {
 	const provider = providers[providerId];
 	const profileId = provider?.clientHeaderProfile === "custom" ? provider.requestHeaderProfileId : undefined;
@@ -64,7 +58,6 @@ function createProviderRefreshSnapshot(
 	return {
 		provider,
 		requestHeaderProfiles: profileId && profile ? { [profileId]: profile } : {},
-		clientHeaderCaptures,
 	};
 }
 
@@ -117,12 +110,11 @@ function createProviderRegistration(
 				providerId,
 				state.providers,
 				state.requestHeaderProfiles,
-				state.clientHeaderCaptures,
 			);
 			if (isDeepStrictEqual(snapshot, refreshedSnapshot)) return;
 			const provider = snapshot.provider;
 			const config = provider?.managed && provider.models.length > 0
-				? buildProviderConfig(provider, snapshot.requestHeaderProfiles, snapshot.clientHeaderCaptures)
+				? buildProviderConfig(provider)
 				: undefined;
 			const next = provider && config
 				? await buildNativeProvider(providerId, provider, config, context.signal)
@@ -140,49 +132,12 @@ function createProviderRegistration(
 	};
 }
 
-function asManagedApi(value: string | undefined, fallback: ApiKind): ApiKind {
-	if (value === "openai-completions" || value === "openai-responses"
-		|| value === "anthropic-messages" || value === "google-generative-ai") return value;
-	return fallback;
-}
-
 function resolveModelRuntimeBaseUrl(provider: StoredProvider, model: StoredModel): string | undefined {
 	if (!model.baseUrl) return undefined;
-	return resolveRuntimeBaseUrl(asManagedApi(model.api, provider.api), model.baseUrl);
+	return resolveRuntimeBaseUrl(resolveManagedModelApi(model.api, provider.api), model.baseUrl);
 }
 
-export function buildModelRequestHeaders(
-	provider: Pick<StoredProvider, "api" | "managed" | "headers" | "compat" | "clientHeaderProfile" | "requestHeaderProfileId" | "customClientHeaders">,
-	model: Pick<StoredModel, "api" | "headers" | "compat">,
-	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>,
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>>,
-): Record<string, string> | undefined {
-	if (!provider.managed) return model.headers ? { ...model.headers } : undefined;
-	const customHeaders = provider.clientHeaderProfile === "custom"
-		? resolveProviderCustomHeaders(provider, requestHeaderProfiles)
-		: {};
-	const effectiveApi = asManagedApi(model.api, provider.api);
-	const profileHeaders = getClientHeadersForProfile(
-		provider.clientHeaderProfile,
-		effectiveApi,
-		customHeaders,
-		clientHeaderCaptures,
-	);
-	const explicitHeaders = mergeModelRequestHeaders(provider.headers, model.headers);
-	if (resolveClientHeaderProfile(provider.clientHeaderProfile, effectiveApi) === "codex-cli") {
-		return buildCodexClientHeaders(profileHeaders ?? {}, explicitHeaders);
-	}
-	return provider.clientHeaderProfile === "custom"
-		? mergeModelRequestHeaders(explicitHeaders, profileHeaders)
-		: mergeModelRequestHeaders(profileHeaders, explicitHeaders);
-}
-
-function buildModelConfig(
-	provider: StoredProvider,
-	model: StoredModel,
-	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>,
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>>,
-): ProviderModelConfig {
+function buildModelConfig(provider: StoredProvider, model: StoredModel): ProviderModelConfig {
 	return {
 		id: model.id,
 		name: model.name ?? model.id,
@@ -194,7 +149,7 @@ function buildModelConfig(
 		cost: model.cost,
 		contextWindow: model.contextWindow,
 		maxTokens: model.maxTokens,
-		headers: buildModelRequestHeaders(provider, model, requestHeaderProfiles, clientHeaderCaptures),
+		headers: model.headers,
 		compat: mergeCompatSettings(provider.compat, model.compat) as ProviderModelConfig["compat"],
 	};
 }
@@ -248,7 +203,6 @@ export async function reconcileProvider(
 	providerId: string,
 	provider: StoredProvider,
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile> = {},
-	clientHeaderCaptures: Partial<Record<BuiltInClientHeaderProfileId, StoredClientHeaderCapture>> = {},
 ): Promise<void> {
 	// registerProvider 的 models 会整体替换目录；内置 provider 必须保留 Pi 已合成的完整目录。
 	if (!(await canRegisterManagedProvider(providerId, provider))) {
@@ -256,13 +210,12 @@ export async function reconcileProvider(
 		return;
 	}
 
-	const config = buildProviderConfig(provider, requestHeaderProfiles, clientHeaderCaptures);
+	const config = buildProviderConfig(provider);
 	const native = await buildNativeProvider(providerId, provider, config);
 	const initialSnapshot = createProviderRefreshSnapshot(
 		providerId,
 		{ [providerId]: provider },
 		requestHeaderProfiles,
-		clientHeaderCaptures,
 	);
 	replaceManagedProviderRegistration(pi, providerId, createProviderRegistration(providerId, native, initialSnapshot));
 }
@@ -286,7 +239,6 @@ async function reconcileAllFromState(
 				providerId,
 				document.providers,
 				document.requestHeaderProfiles,
-				document.clientHeaderCaptures,
 			))) {
 				const currentModel = context.model;
 				const catalogModel = currentModel && context.modelRegistry.find(currentModel.provider, currentModel.id);
@@ -298,7 +250,7 @@ async function reconcileAllFromState(
 				}
 				continue;
 			}
-			await reconcileProvider(pi, providerId, provider, document.requestHeaderProfiles, document.clientHeaderCaptures);
+			await reconcileProvider(pi, providerId, provider, document.requestHeaderProfiles);
 		} catch (error) {
 			warnings.push(`${providerId}: ${formatUnknownError(error)}`);
 		}

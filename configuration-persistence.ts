@@ -35,10 +35,11 @@ import {
 	readMetadataStateSnapshot,
 	serializeMetadataState,
 	type MetadataDocument,
+	type MetadataStateSnapshot,
 } from "./state-metadata-store.ts";
-import { getClientHeadersForProfile, resolveClientHeaderProfile } from "./presets/client-headers.ts";
-import { buildStateDocumentFromSources, tryReadStateSnapshot, type StateSourceSnapshot } from "./state-store.ts";
-import type { ApiKind, StateDocument } from "./types.ts";
+import { stripManagedClientHeaders } from "./presets/client-headers.ts";
+import { buildStateDocumentFromSources, tryReadStateSnapshot } from "./state-store.ts";
+import type { StateDocument } from "./types.ts";
 
 interface PreparedConfigurationChange {
 	document: StateDocument;
@@ -47,6 +48,11 @@ interface PreparedConfigurationChange {
 }
 
 export type PrepareConfigurationChange = (latest: StateDocument) => PreparedConfigurationChange;
+
+export interface ConfigurationCommitResult {
+	document: StateDocument;
+	warnings: string[];
+}
 
 interface FileTransition {
 	oldSource: string | null;
@@ -184,8 +190,8 @@ async function writeConfigurationTransaction(
 		assertSnapshotStillCurrent(MODELS_JSON_PATH, modelsSnapshot.contentHash),
 		assertSnapshotStillCurrent(STATE_PATH, metadataSnapshot.contentHash),
 	]);
-	if (metadataSnapshot.metadata.version < 5) {
-		const backupPath = join(STATE_DIR, `base-url-v5-${hashTextContent(journal.modelsJson.oldHash + journal.metadataState.oldHash).slice(0, 16)}.json`);
+	if (needsConfigurationMigration(metadataSnapshot)) {
+		const backupPath = join(STATE_DIR, `configuration-v6-${hashTextContent(journal.modelsJson.oldHash + journal.metadataState.oldHash).slice(0, 16)}.json`);
 		const backup = await readStableTextFileSnapshot(backupPath);
 		if (backup.source === undefined) await atomicWriteText(backupPath, stringifyJson(journal), SECURE_FILE_MODE);
 		else {
@@ -213,7 +219,7 @@ type ModelsDocumentMutation = (
 	change: PreparedConfigurationChange,
 ) => ModelsJsonDocument;
 
-function migrateGeneratedClaudeCodeBetas(
+function removePersistedBuiltinHeaders(
 	source: ModelsJsonDocument,
 	state: StateDocument,
 	metadata: MetadataDocument,
@@ -221,20 +227,16 @@ function migrateGeneratedClaudeCodeBetas(
 	let result = source;
 	for (const [providerId, provider] of Object.entries(state.providers)) {
 		const entry = source.providers[providerId];
-		if (!provider.managed || !entry?.models) continue;
+		if (!provider.managed || provider.clientHeaderProfile === "custom" || !entry?.models) continue;
 		let changed = false;
 		const models = entry.models.map((model) => {
-			if (resolveClientHeaderProfile(provider.clientHeaderProfile, (model.api ?? provider.api) as ApiKind) !== "claude-code") return model;
 			const generated = metadata.models[`${providerId}/${model.id}`]?.generatedClientHeaders;
-			const beta = Object.entries(generated ?? {}).find(([name]) => name.toLowerCase() === "anthropic-beta");
-			if (!beta) return model;
-			const owned = Object.entries(model.headers ?? {}).filter(([name, value]) => name.toLowerCase() === "anthropic-beta" && value === beta[1]);
-			if (owned.length === 0) return model;
-			// [喵喵喵]: 只删除来源快照证明仍属插件的旧值；不按 beta 内容猜测归属，不改写模型其它字段。
-			const headers = { ...model.headers };
-			for (const [name] of owned) delete headers[name];
+			if (!generated || !model.headers) return model;
+			// [喵喵喵]: 仅删除来源记录证明仍属插件的值；同名用户改写和没有记录的字段均保留。
+			const headers = stripManagedClientHeaders(model.headers, generated);
+			if (Object.keys(headers ?? {}).length === Object.keys(model.headers).length) return model;
 			const next = { ...model };
-			if (Object.keys(headers).length > 0) next.headers = headers;
+			if (headers) next.headers = headers;
 			else delete next.headers;
 			changed = true;
 			return next;
@@ -242,10 +244,6 @@ function migrateGeneratedClaudeCodeBetas(
 		if (changed) result = { ...result, providers: { ...result.providers, [providerId]: { ...entry, models } } };
 	}
 	return result;
-}
-
-function hasCapturedClaudeCodeBeta(state: StateDocument): boolean {
-	return Object.keys(state.clientHeaderCaptures["claude-code"]?.headers ?? {}).some((name) => name.toLowerCase() === "anthropic-beta");
 }
 
 async function persistConfigurationInsideLock(
@@ -260,15 +258,6 @@ async function persistConfigurationInsideLock(
 		readMetadataStateSnapshot(),
 	]);
 	const latest = await buildStateDocumentFromSources(modelsSnapshot.document, metadataSnapshot);
-	if (hasCapturedClaudeCodeBeta(latest)) {
-		latest.clientHeaderCaptures = {
-			...latest.clientHeaderCaptures,
-			"claude-code": {
-				...latest.clientHeaderCaptures["claude-code"]!,
-				headers: getClientHeadersForProfile("claude-code", "anthropic-messages", {}, latest.clientHeaderCaptures)!,
-			},
-		};
-	}
 	const sourceWithOwnershipMarkers = metadataSnapshot.requirePluginManagedProviderMarker
 		? modelsSnapshot.document
 		: markManagedProvidersInDoc(modelsSnapshot.document, latest.managedProviderIds);
@@ -278,7 +267,7 @@ async function persistConfigurationInsideLock(
 		[],
 		Object.keys(metadataSnapshot.legacyProviders),
 	);
-	const sourceWithCurrentHeaders = migrateGeneratedClaudeCodeBetas(sourceWithLegacyProviders, latest, metadataSnapshot.metadata);
+	const sourceWithCurrentHeaders = removePersistedBuiltinHeaders(sourceWithLegacyProviders, latest, metadataSnapshot.metadata);
 	const migratedSource = metadataSnapshot.metadata.version < 5
 		? migrateManagedBaseUrls(latest, sourceWithCurrentHeaders)
 		: sourceWithCurrentHeaders;
@@ -304,38 +293,35 @@ async function persistConfigurationInsideLock(
 	return change.document;
 }
 
-async function needsConfigurationMigration(snapshot: StateSourceSnapshot): Promise<boolean> {
-	if (snapshot.metadata.metadata.version < 5) return true;
-	const state = await buildStateDocumentFromSources(snapshot.models.document, snapshot.metadata);
-	if (hasCapturedClaudeCodeBeta(state)
-		|| migrateGeneratedClaudeCodeBetas(snapshot.models.document, state, snapshot.metadata.metadata) !== snapshot.models.document) return true;
-	return Object.entries(state.providers).some(([providerId, provider]) => provider.managed
-		&& provider.models.some((model) => snapshot.metadata.metadata.models[`${providerId}/${model.id}`]?.generatedClientHeaders === undefined));
+function needsConfigurationMigration(snapshot: MetadataStateSnapshot): boolean {
+	const metadata = snapshot.metadata;
+	return metadata.version < 6 || snapshot.hasLegacyClientHeaderCaptures
+		|| Object.entries(metadata.models).some(([fullId, model]) => model.generatedClientHeaders !== undefined
+			&& metadata.providers[fullId.slice(0, fullId.indexOf("/"))]?.clientHeaderProfile !== "custom");
 }
 
-/** 在 catalog 注册前升级地址语义、清理自动画像 beta，并初始化缺少的生成头快照。 */
-export async function migrateManagedEndpointConfiguration(): Promise<boolean> {
+/** 在 catalog 注册前一次性升级地址语义，并移除有来源记录的内置头副本。 */
+export async function migrateManagedConfiguration(): Promise<boolean> {
 	const snapshot = await tryReadStateSnapshot();
-	if (snapshot && !(await needsConfigurationMigration(snapshot))) return false;
+	if (snapshot && !needsConfigurationMigration(snapshot.metadata)) return false;
 	return withConfigurationLock(async () => {
 		await recoverPendingConfigurationTransactionInsideLock();
 		// [喵喵喵]: 锁外快照只用于免写判断；等待锁期间配置可能已被其它会话迁移，写入前须重新判定。
-		const [models, metadata] = await Promise.all([readModelsJsonSnapshot(), readMetadataStateSnapshot()]);
-		if (!(await needsConfigurationMigration({ models, metadata }))) return false;
-		const migrateEndpoints = metadata.metadata.version < 5;
+		const metadata = await readMetadataStateSnapshot();
+		if (!needsConfigurationMigration(metadata)) return false;
 		await persistConfigurationInsideLock(
 			(document) => ({ document, changedProviderIds: [], removedProviderIds: [] }),
 			(source) => source,
 		);
 		invalidateStateCache();
-		return migrateEndpoints;
+		return true;
 	});
 }
 
 async function refreshRegistryAfterPersistence(
 	ctx: RegistryRefreshContext,
 	persist: () => Promise<StateDocument>,
-): Promise<StateDocument> {
+): Promise<ConfigurationCommitResult> {
 	let document: StateDocument;
 	try {
 		document = await withConfigurationLock(persist);
@@ -343,18 +329,19 @@ async function refreshRegistryAfterPersistence(
 	} catch (error) {
 		throw new Error(t("models.json/state.json 未完整保存：{error}", { error: formatUnknownError(error) }));
 	}
+	const warnings: string[] = [];
 	try {
 		await ctx.modelRegistry.refresh();
 	} catch (error) {
-		throw new Error(t("models.json/state.json 已写入，但当前会话 registry 重载失败：{error}。可执行 /reload 重试。", { error: formatUnknownError(error) }));
+		warnings.push(t("models.json/state.json 已写入，但当前会话 registry 重载失败：{error}。可执行 /reload 重试。", { error: formatUnknownError(error) }));
 	}
-	return document;
+	return { document, warnings };
 }
 
 export async function persistManagedConfiguration(
 	ctx: RegistryRefreshContext,
 	prepare: PrepareConfigurationChange,
-): Promise<StateDocument> {
+): Promise<ConfigurationCommitResult> {
 	return refreshRegistryAfterPersistence(ctx, () => persistConfigurationInsideLock(
 		prepare,
 		(source, change) => buildSynchronizedModelsDocument(
@@ -371,7 +358,7 @@ export async function persistProviderRenameConfiguration(
 	prepare: PrepareConfigurationChange,
 	oldProviderId: string,
 	newProviderId: string,
-): Promise<StateDocument> {
+): Promise<ConfigurationCommitResult> {
 	return refreshRegistryAfterPersistence(ctx, () => persistConfigurationInsideLock(
 		prepare,
 		(source, change) => buildSynchronizedModelsDocument(
@@ -388,7 +375,7 @@ export async function persistModelConfiguration(
 	prepare: PrepareConfigurationChange,
 	providerId: string,
 	modelId: string,
-): Promise<StateDocument> {
+): Promise<ConfigurationCommitResult> {
 	return refreshRegistryAfterPersistence(ctx, () => persistConfigurationInsideLock(
 		prepare,
 		(source, change) => buildModelsDocumentWithSynchronizedModel(
@@ -407,7 +394,7 @@ export async function persistModelRenameConfiguration(
 	providerId: string,
 	oldModelId: string,
 	newModelId: string,
-): Promise<StateDocument> {
+): Promise<ConfigurationCommitResult> {
 	return refreshRegistryAfterPersistence(ctx, () => persistConfigurationInsideLock(
 		prepare,
 		(source, change) => buildModelsDocumentWithSynchronizedModel(
@@ -426,7 +413,7 @@ export async function persistModelDeletionConfiguration(
 	prepare: PrepareConfigurationChange,
 	providerId: string,
 	modelId: string,
-): Promise<StateDocument> {
+): Promise<ConfigurationCommitResult> {
 	return refreshRegistryAfterPersistence(ctx, () => persistConfigurationInsideLock(
 		prepare,
 		(source, change) => buildModelsDocumentWithoutModel(change.document, source, providerId, modelId),

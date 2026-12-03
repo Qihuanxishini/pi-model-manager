@@ -3,7 +3,7 @@
 // factory 阶段（pi 会等待）读取配置并注册完整 provider，本地代理按请求启动。
 // session_start 核对配置与注册状态，session_shutdown 幂等关闭代理服务。
 //
-// models.json 是模型定义唯一来源；state.json 只保存请求头 profile、抓包缓存、service_tier 等插件私有元数据。
+// models.json 是模型定义唯一来源；state.json 只保存请求头选择、自定义方案、service_tier 等插件私有元数据。
 // 启动期通知用 session_start 事件 + ctx.ui.notify（factory 期没有 ctx）。
 //
 // 命令：/model-manager → TUI 面板
@@ -12,13 +12,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { formatUnknownError } from "./common.ts";
 import { DEFAULT_UI_LANGUAGE, joinLocalizedList, setUiLanguage, t } from "./i18n.ts";
 import { readUiLanguage } from "./ui-language-settings.ts";
-import { persistManagedConfiguration, recoverPendingConfigurationTransaction, migrateManagedEndpointConfiguration } from "./configuration-persistence.ts";
+import { persistManagedConfiguration, recoverPendingConfigurationTransaction, migrateManagedConfiguration } from "./configuration-persistence.ts";
 import { resetClaudeCodeMetadataSession } from "./claude-code-compat.ts";
 import { findProvidersNeedingBaseUrlNormalization, normalizeProviderBaseUrlsInDocument } from "./state-document.ts";
 import { closeLocalProxyServer } from "./local-proxy-service.ts";
 import { registerAllFromState, registerCatalogFromState } from "./provider-registrar.ts";
 import { createRequestPipeline } from "./request-pipeline.ts";
 import { createEmptyState, readState } from "./state-store.ts";
+import { runWorkbench } from "./tui/workbench.ts";
 
 interface StartupSummary {
 	startupErrors: string[];
@@ -34,10 +35,10 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	}
 
 	let configurationBlocked = false;
-	let migratedEndpointConfiguration = false;
+	let migratedConfiguration = false;
 	try {
 		await recoverPendingConfigurationTransaction();
-		migratedEndpointConfiguration = await migrateManagedEndpointConfiguration();
+		migratedConfiguration = await migrateManagedConfiguration();
 	} catch (error) {
 		configurationBlocked = true;
 		summary.startupErrors.push(t("恢复未完成配置事务失败：{error}（为避免读取半完成配置，本次暂不注册模型）", { error: formatUnknownError(error) }));
@@ -67,7 +68,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 		try {
 			if (configurationBlocked) {
 				await recoverPendingConfigurationTransaction();
-				migratedEndpointConfiguration = await migrateManagedEndpointConfiguration() || migratedEndpointConfiguration;
+				migratedConfiguration = await migrateManagedConfiguration() || migratedConfiguration;
 				configurationBlocked = false;
 			}
 			const currentState = await readState();
@@ -78,11 +79,12 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 			// 归一化幂等，写完后后续启动检测不到差异，不会重复写盘。
 			const staleBaseUrlProviderIds = findProvidersNeedingBaseUrlNormalization(currentState);
 			if (staleBaseUrlProviderIds.length > 0) {
-				await persistManagedConfiguration(ctx, (latest) => ({
+				const result = await persistManagedConfiguration(ctx, (latest) => ({
 					document: normalizeProviderBaseUrlsInDocument(latest, staleBaseUrlProviderIds),
 					changedProviderIds: [...staleBaseUrlProviderIds],
 					removedProviderIds: [],
 				}));
+				transportErrors.push(...result.warnings);
 				migratedBaseUrlProviderIds = staleBaseUrlProviderIds;
 			}
 		} catch (error) {
@@ -99,9 +101,9 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 		for (const error of transportErrors) {
 			ctx.ui.notify(`[pi-model-manager] ${error}`, "error");
 		}
-		if (migratedEndpointConfiguration) {
-			ctx.ui.notify(t("[pi-model-manager] 已升级端点配置；迁移前快照保存在插件配置目录的 base-url-v5-*.json"), "info");
-			migratedEndpointConfiguration = false;
+		if (migratedConfiguration) {
+			ctx.ui.notify(t("[pi-model-manager] 已升级配置；迁移前快照保存在插件配置目录的 configuration-v6-*.json"), "info");
+			migratedConfiguration = false;
 		}
 		if (migratedBaseUrlProviderIds.length > 0) {
 			ctx.ui.notify(
@@ -114,6 +116,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 		}
 	});
 
+	pi.on("before_provider_headers", async (event, ctx) => requestPipeline.transformHeaders(event.headers, ctx));
 	pi.on("before_provider_request", async (event, ctx) => requestPipeline.transform(event.payload, ctx));
 	pi.on("before_agent_start", () => requestPipeline.beginActivity());
 	pi.on("agent_before_settle", (event, ctx) => requestPipeline.recover(event, ctx));
@@ -131,8 +134,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 				ctx.ui.notify(t("/model-manager 需要 TUI 交互模式"), "error");
 				return;
 			}
-			const { runDashboard } = await import("./tui/dashboard.ts");
-			await runDashboard(pi, ctx);
+			await runWorkbench(pi, ctx);
 		},
 	});
 }

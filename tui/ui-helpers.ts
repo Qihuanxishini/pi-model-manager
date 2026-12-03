@@ -2,21 +2,16 @@
 //
 // 共用展示助手：把 stored / draft 数据格式化成 UI 字符串。
 //
-// dashboard 行设计准则：信息密度千万不要满。
-//   - 主列表使用固定列 + 选中详情；行内只放扫描所需信息
-//   - api 用短标签（Responses / Claude），详情区再显示完整上下文
-//   - auth 状态文本化为 key/env/cmd/auth?，避免把可选的外部认证误报成缺失
-//   - contextWindow 用 K/M 简写
+// 工作区模型表按可用列宽收敛；接入摘要与完整端点供详情区复用。
 
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { t } from "../i18n.ts";
-import { getApiKeyEnvVarName, getAuthStatusText, getProviderDisplayName } from "../state-document.ts";
+import { getAuthStatusText, getProviderDisplayName } from "../state-document.ts";
 import { getClientHeaderProfileDisplay, getClientHeaderProfileLabel, resolveClientHeaderProfile } from "../presets/client-headers.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
 import type {
 	ApiKind,
 	ClientHeaderProfileId,
-	ModelInputKind,
 	OpenAIServiceTier,
 	StoredModel,
 	StoredProvider,
@@ -26,7 +21,6 @@ import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 
 export function maskSecret(value: string | undefined): string {
 	if (!value) return t("<未填写>");
-	if (getApiKeyEnvVarName(value) || value.startsWith("!")) return value;
 	return "********";
 }
 function formatContextWindow(contextWindow: number): string {
@@ -83,11 +77,6 @@ function getAuthKind(apiKey: string | undefined): string {
 	return "key";
 }
 
-function getProviderStatus(provider: StoredProvider): string {
-	const auth = getAuthKind(provider.apiKey);
-	return auth === "miss" || auth === "auth?" ? "check" : "ready";
-}
-
 function getProviderProxyText(provider: StoredProvider): string {
 	return provider.httpProxyEnabled ? "proxy" : "direct";
 }
@@ -112,112 +101,6 @@ function formatProviderHeaderProfile(
 	return getClientHeaderProfileLabel(provider.clientHeaderProfile);
 }
 
-interface ProviderConsoleCells {
-	provider: string;
-	api: string;
-	models: string;
-	headers: string;
-	proxy: string;
-	auth: string;
-	status: string;
-}
-
-export interface ProviderTableOptions {
-	requestHeaderProfiles?: Record<string, StoredRequestHeaderProfile>;
-	theme?: Theme;
-	// 按当前数据收敛后的接入列宽；表头与数据行必须传同一个值才能对齐。
-	nameWidth?: number;
-}
-
-const PROVIDER_NAME_COLUMN_LIMIT = 22;
-const PROVIDER_NAME_COLUMN_MIN = 12;
-
-export function getProviderDisplayLabel(providerId: string, provider: StoredProvider): string {
-	const name = getProviderDisplayName(providerId, provider);
-	return name === providerId ? providerId : `${name} (${providerId})`;
-}
-
-export function getProviderNameColumnWidth(displayLabels: readonly string[]): number {
-	const longest = displayLabels.reduce((max, label) => Math.max(max, visibleWidth(label)), 0);
-	return Math.min(PROVIDER_NAME_COLUMN_LIMIT, Math.max(PROVIDER_NAME_COLUMN_MIN, longest));
-}
-
-function getAuthColor(auth: string): ThemeColor | undefined {
-	return auth === "miss" || auth === "auth?" ? "warning" : undefined;
-}
-
-function getProviderConsoleColumns(cells: ProviderConsoleCells, availableWidth: number, nameWidth: number): FixedColumn[] {
-	const provider: FixedColumn = { text: cells.provider, width: Math.min(nameWidth, PROVIDER_NAME_COLUMN_LIMIT) };
-	const api: FixedColumn = { text: cells.api, width: 9 };
-	const models: FixedColumn = { text: cells.models, width: 6, align: "right" };
-	const headers: FixedColumn = { text: cells.headers, width: 15, color: cells.headers === "Off" ? "dim" : undefined };
-	const proxy: FixedColumn = { text: cells.proxy, width: 6, color: cells.proxy === "proxy" ? "accent" : "dim" };
-	const auth: FixedColumn = { text: cells.auth, width: 6, color: getAuthColor(cells.auth) };
-	const status: FixedColumn = { text: cells.status, width: 5, color: cells.status === "ready" ? "success" : "warning" };
-	if (availableWidth >= 81) return [provider, api, models, headers, proxy, auth, status];
-	if (availableWidth >= 64) return [provider, api, models, proxy, auth, status];
-	if (availableWidth >= 48) return [provider, api, models, status];
-	return [{ ...provider, width: Math.max(10, availableWidth - 26) }, api, models, status];
-}
-
-export function formatProviderConsoleHeader(menuWidth: number, options: ProviderTableOptions = {}): string {
-	return formatTableHeader(joinFixedColumns(getProviderConsoleColumns({
-		provider: t("接入"),
-		api: "API",
-		models: t("模型"),
-		headers: t("请求头"),
-		proxy: t("代理"),
-		auth: t("认证"),
-		status: t("状态"),
-	}, Math.max(0, menuWidth - 2), options.nameWidth ?? PROVIDER_NAME_COLUMN_LIMIT)));
-}
-
-export function formatProviderConsoleRow(
-	providerId: string,
-	provider: StoredProvider,
-	availableWidth = 81,
-	options: ProviderTableOptions = {},
-): string {
-	return joinFixedColumns(getProviderConsoleColumns({
-		provider: getProviderDisplayLabel(providerId, provider),
-		api: formatApiShort(provider.api),
-		models: String(provider.models.length),
-		headers: formatProviderHeaderProfile(provider, options.requestHeaderProfiles ?? {}),
-		proxy: getProviderProxyText(provider),
-		auth: getAuthKind(provider.apiKey),
-		status: getProviderStatus(provider),
-	}, availableWidth, options.nameWidth ?? PROVIDER_NAME_COLUMN_LIMIT), options.theme);
-}
-
-// [喵喵喵]: 详情区分三级（标题/字段名/值），否则整块同一灰度无法扫读；
-// 缩进与标签列宽必须在所有面板一致，否则切面板时详情区会跳动。
-const DETAIL_LABEL_WIDTH = 10;
-
-export function formatDetailTitle(title: string, theme?: Theme): string {
-	return theme ? theme.fg("text", title) : title;
-}
-
-export function formatDetailField(label: string, value: string, theme?: Theme): string {
-	const labelCell = `  ${fitColumn(label, DETAIL_LABEL_WIDTH)}`;
-	return theme ? `${theme.fg("dim", labelCell)}${theme.fg("text", value)}` : `${labelCell}${value}`;
-}
-
-export function formatProviderDetailLines(
-	providerId: string,
-	provider: StoredProvider,
-	options: ProviderTableOptions = {},
-): string[] {
-	const { theme, requestHeaderProfiles = {} } = options;
-	const modelIds = provider.models.map((model) => model.id).join(", ") || t("<无模型>");
-	return [
-		formatDetailTitle(getProviderDisplayLabel(providerId, provider), theme),
-		formatDetailField("endpoint", redactUrlForDisplay(provider.baseUrl), theme),
-		formatDetailField("proxy", provider.httpProxyEnabled ? redactUrlForDisplay(provider.httpProxyUrl ?? "http://127.0.0.1:7890") : "direct", theme),
-		formatDetailField("api", `${formatApiShort(provider.api)} · headers ${formatProviderHeaderProfile(provider, requestHeaderProfiles)} · auth ${getAuthKind(provider.apiKey)}`, theme),
-		formatDetailField("models", modelIds, theme),
-	];
-}
-
 export function formatProviderSummaryLine(
 	provider: StoredProvider,
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile> = {},
@@ -228,6 +111,57 @@ export function formatProviderSummaryLine(
 export function formatProviderEndpointLine(provider: StoredProvider): string {
 	const proxy = provider.httpProxyEnabled ? ` · proxy ${redactUrlForDisplay(provider.httpProxyUrl ?? "http://127.0.0.1:7890")}` : "";
 	return `endpoint  ${redactUrlForDisplay(provider.baseUrl)}${proxy}`;
+}
+
+function getProviderListColumns(providerId: string, provider: StoredProvider | undefined, availableWidth: number): FixedColumn[] {
+	const authKind = provider ? getAuthKind(provider.apiKey) : "";
+	const id: FixedColumn = { text: provider ? providerId : `${t("接入")} ID`, width: 16 };
+	const name: FixedColumn = { text: provider ? getProviderDisplayName(providerId, provider) : t("名称"), width: 14 };
+	const api: FixedColumn = { text: provider ? formatApiShort(provider.api) : "API", width: 9 };
+	const models: FixedColumn = { text: provider ? String(provider.models.length) : t("模型"), width: 6, align: "right" };
+	const auth: FixedColumn = { text: provider ? authKind : t("认证"), width: 6, color: authKind === "auth?" || authKind === "miss" ? "warning" : undefined };
+	const proxy: FixedColumn = { text: provider ? getProviderProxyText(provider) : t("代理"), width: 6 };
+	const endpoint: FixedColumn = { text: provider ? redactUrlForDisplay(provider.baseUrl) : "Base URL", width: 20 };
+	const columns = [id, name, api, models, auth, proxy, endpoint];
+	const totalWidth = () => columns.reduce((sum, column) => sum + column.width, 0) + Math.max(0, columns.length - 1) * 2;
+	for (const column of [endpoint, name, proxy, auth, api, models]) {
+		if (totalWidth() <= availableWidth) break;
+		columns.splice(columns.indexOf(column), 1);
+	}
+	const remaining = availableWidth - totalWidth();
+	if (columns.includes(endpoint)) {
+		const idExtra = Math.min(12, Math.floor(remaining / 3));
+		id.width += idExtra;
+		endpoint.width += remaining - idExtra;
+	} else id.width = Math.max(0, id.width + remaining);
+	return columns;
+}
+
+export function formatProviderListHeader(menuWidth: number): string {
+	return formatTableHeader(joinFixedColumns(getProviderListColumns("", undefined, Math.max(0, menuWidth - 2))));
+}
+
+export function formatProviderListRow(providerId: string, provider: StoredProvider, availableWidth: number, theme: Theme): string {
+	return joinFixedColumns(getProviderListColumns(providerId, provider, availableWidth), theme);
+}
+
+function getHeaderProfileColumns(id: string, profile: StoredRequestHeaderProfile | undefined, usage: number, availableWidth: number): FixedColumn[] {
+	const name: FixedColumn = { text: profile?.name ?? t("名称"), width: 18 };
+	const identifier: FixedColumn = { text: profile ? id : "ID", width: 20 };
+	const fields: FixedColumn = { text: profile ? String(Object.keys(profile.headers).length) : t("字段"), width: 6, align: "right" };
+	const providers: FixedColumn = { text: profile ? String(usage) : t("使用接入"), width: 8, align: "right" };
+	const columns = [name, identifier, fields, providers];
+	if (availableWidth < 58) columns.splice(1, 1);
+	name.width = Math.max(1, availableWidth - columns.slice(1).reduce((sum, column) => sum + column.width + 2, 0));
+	return columns;
+}
+
+export function formatHeaderProfileListHeader(width: number): string {
+	return formatTableHeader(joinFixedColumns(getHeaderProfileColumns("", undefined, 0, Math.max(0, width - 2))));
+}
+
+export function formatHeaderProfileListRow(id: string, profile: StoredRequestHeaderProfile, usage: number, width: number): string {
+	return joinFixedColumns(getHeaderProfileColumns(id, profile, usage, width));
 }
 
 function formatModelNameCell(model: StoredModel): string {
@@ -246,6 +180,10 @@ export function formatOpenAIServiceTier(tier: OpenAIServiceTier | undefined): st
 	if (tier === "priority") return "Fast";
 	if (tier === "ultrafast") return "Ultrafast";
 	return t("标准");
+}
+
+export function formatModelSummaryLine(provider: StoredProvider, model: StoredModel): string {
+	return `${formatModelInputCell(model)} · Thinking ${formatModelThinkingCell(model)} · ${t("上下文")} ${formatContextWindow(model.contextWindow)} · ${t("输出")} ${formatContextWindow(model.maxTokens)}${provider.api === "openai-responses" ? ` · Fast ${formatOpenAIServiceTier(model.openAIServiceTier)}` : ""}`;
 }
 
 interface ModelListCells {
@@ -292,39 +230,27 @@ function getModelListColumns(
 	const modelIdWidth = options.modelIdWidth ?? MODEL_ID_COLUMN_LIMIT;
 	const nameWidth = options.nameWidth ?? MODEL_NAME_COLUMN_LIMIT;
 	const name: FixedColumn = { text: cells.name, width: nameWidth, color: cells.name === t("默认") ? "dim" : undefined };
-	const input: FixedColumn = { text: cells.input, width: 10, color: cells.input === t("文本,视觉") ? "accent" : undefined };
-	const thinking: FixedColumn = { text: cells.thinking, width: 8, color: cells.thinking === t("开") ? "accent" : cells.thinking === t("关") ? "dim" : undefined };
+	const input: FixedColumn = { text: cells.input, width: 10 };
+	const thinking: FixedColumn = { text: cells.thinking, width: 8, color: cells.thinking === t("关") ? "dim" : undefined };
 	const context: FixedColumn = { text: cells.context, width: 7, align: "right" };
 	const output: FixedColumn = { text: cells.output, width: 7, align: "right" };
 	// [喵喵喵]: priority / ultrafast 都可能额外计费，用 warning 提醒而不是当普通开关。
 	const fast: FixedColumn = { text: cells.fast, width: 8, color: cells.fast === "Fast" || cells.fast === "Ultrafast" ? "warning" : cells.fast === t("标准") ? "dim" : undefined };
 
-	const fullWidth = provider.api === "openai-responses" ? 98 : 88;
-	if (availableWidth >= fullWidth) {
-		const columns: FixedColumn[] = [
-			{ text: cells.modelId, width: Math.min(modelIdWidth, 30) },
-			{ ...name, width: Math.min(nameWidth, 16) },
-			input,
-			thinking,
-			context,
-			output,
-		];
-		if (provider.api === "openai-responses") columns.push(fast);
-		return columns;
+	const id: FixedColumn = { text: cells.modelId, width: modelIdWidth };
+	const columns = [id, name, input, thinking, context, output];
+	if (provider.api === "openai-responses") columns.push(fast);
+	const totalWidth = () => columns.reduce((sum, column) => sum + column.width, 0) + Math.max(0, columns.length - 1) * 2;
+	for (const [column, minimum] of [[name, MODEL_NAME_COLUMN_MIN], [id, MODEL_ID_COLUMN_MIN]] as const) {
+		column.width -= Math.min(Math.max(0, column.width - minimum), Math.max(0, totalWidth() - availableWidth));
 	}
-	if (availableWidth >= 75) {
-		return [
-			{ text: cells.modelId, width: Math.min(modelIdWidth, 28) },
-			{ ...name, width: Math.min(nameWidth, 14) },
-			input,
-			thinking,
-			context,
-		];
+	for (const column of [name, context, output, fast, thinking, input]) {
+		if (totalWidth() <= availableWidth) break;
+		const index = columns.indexOf(column);
+		if (index >= 0) columns.splice(index, 1);
 	}
-	if (availableWidth >= 57) {
-		return [{ text: cells.modelId, width: Math.min(modelIdWidth, 26) }, input, thinking, context];
-	}
-	return [{ text: cells.modelId, width: Math.max(10, availableWidth - 22) }, input, thinking];
+	id.width = Math.max(0, availableWidth - (totalWidth() - id.width));
+	return columns;
 }
 
 function getModelListCells(model?: StoredModel): ModelListCells {
@@ -377,6 +303,7 @@ export function getBuiltInProfileChoices(): { id: Exclude<ClientHeaderProfileId,
 		{ id: "disabled", label: t("不添加") },
 		{ id: "claude-code", label: "ClaudeCode" },
 		{ id: "codex-cli", label: "Codex" },
+		{ id: "antigravity-cli", label: "Antigravity CLI" },
 	];
 }
 
@@ -390,20 +317,4 @@ export function describeProfile(
 	if (!requestHeaderProfileId) return t("自定义请求头（未选择）");
 	const selected = requestHeaderProfiles[requestHeaderProfileId];
 	return selected ? `${selected.name} (${requestHeaderProfileId})` : t("自定义请求头缺失：{id}", { id: requestHeaderProfileId });
-}
-
-export function getVisionInputChoices(): { enabled: boolean; kinds: ModelInputKind[]; label: string }[] {
-	return [
-		{ enabled: false, kinds: ["text"], label: t("关闭 — 仅文本输入") },
-		{ enabled: true, kinds: ["text", "image"], label: t("开启 — 文本 + 图片输入") },
-	];
-}
-
-export function supportsVisionInput(kinds: ModelInputKind[]): boolean {
-	return kinds.includes("image");
-}
-
-// 字段名已经说明了含义，值只需要跟 Thinking / Fast mode 一样给出开关状态。
-export function describeVisionInput(kinds: ModelInputKind[]): string {
-	return supportsVisionInput(kinds) ? t("开启") : t("关闭");
 }
