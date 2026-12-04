@@ -11,6 +11,11 @@ export interface Choice {
 	description?: string;
 }
 
+export interface ChoiceResult {
+	id: string;
+	save: boolean;
+}
+
 export interface WorkbenchRow {
 	id: string;
 	label: string;
@@ -50,6 +55,7 @@ export interface WorkbenchPage {
 	id: string;
 	title: string;
 	summary?: string;
+	warning?: string;
 	details?: string;
 	dirty?: boolean;
 	enterLabel?: string;

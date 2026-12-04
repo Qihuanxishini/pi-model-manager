@@ -28,7 +28,7 @@ function toggle(id: string, label: string, value: boolean, apply: (value: boolea
 	], (value) => apply(value === "on"), description);
 }
 
-export function providerFields(draft: ProviderDraft, isNewProvider: boolean, profiles: StateDocument["requestHeaderProfiles"], clearKey: () => Promise<void>, keyVisibility: { visible: boolean; toggle: () => void }): WorkbenchRow[] {
+export function providerFields(draft: ProviderDraft, isNewProvider: boolean, profiles: StateDocument["requestHeaderProfiles"], clearKey: () => void, keyVisibility: { visible: boolean; toggle: () => void }): WorkbenchRow[] {
 	const basics = [
 		select("api", t("API 协议"), draft.api, getApiChoices(), (api) => switchProviderDraftApiPreset(draft, api), ui("切换协议会同步转换地址版本与默认认证变量；保存前不会发送请求。", "Switching updates the URL version and default auth variable; no request is sent before saving.")),
 		text("providerId", t("接入 ID（必填）"), draft.providerId, (value) => {
@@ -55,7 +55,7 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 			adjust: () => keyVisibility.toggle(),
 			edit: { value: "", secret: true, apply: (value) => { if (value.trim()) draft.apiKey = value.trim(); } },
 		},
-		{ id: "clear-key", label: ui("清除密钥", "Clear API key"), activate: clearKey },
+		{ id: "clear-key", label: ui("清除密钥", "Clear API key"), activate: clearKey, description: ui("仅清除草稿中的认证值，Ctrl+S 保存后生效。", "Only clears the draft credential; Ctrl+S saves the change.") },
 		select("authHeader", t("认证头"), draft.authHeader ? "bearer" : "default", [
 			{ id: "default", label: t("默认"), description: t("默认 — 交给协议 SDK / 接入默认行为") },
 			{ id: "bearer", label: "Bearer", description: t("Bearer — 强制 Authorization: Bearer <apiKey>") },

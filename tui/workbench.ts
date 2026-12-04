@@ -61,15 +61,6 @@ class WorkbenchController {
 	}
 
 	private async leave(action: () => void | Promise<void>): Promise<void> {
-		if (this.dirty()) {
-			const choice = await this.window.choose(ui("有未保存的修改", "Unsaved changes"), [
-				{ id: "continue", label: ui("继续编辑", "Keep editing") },
-				{ id: "save", label: ui("保存并继续", "Save and continue") },
-				{ id: "discard", label: ui("放弃修改", "Discard changes") },
-			]);
-			if (choice === undefined || choice === "continue") return;
-			if (choice === "save" && !await this.save()) return;
-		}
 		if (this.window.disposed) return;
 		await this.refreshState();
 		this.edit = undefined;
@@ -130,8 +121,10 @@ class WorkbenchController {
 		if (this.window.disposed || outcome.status === "cancelled") return;
 		if (outcome.status === "failed") { this.window.notify(t("拉取失败：{error}", { error: outcome.message }), true); return; }
 		if (!outcome.modelIds.length) { this.window.notify(t("上游返回空列表")); return; }
-		const id = await this.window.choose(t("上游模型列表"), outcome.modelIds.map((id) => ({ id, label: id })), draft.modelId, { searchable: true, rank: sortModelIdsForSearch });
-		if (id !== undefined) draft.modelId = id.trim();
+		const result = await this.window.choose(t("上游模型列表"), outcome.modelIds.map((id) => ({ id, label: id })), draft.modelId, { searchable: true, rank: sortModelIdsForSearch, allowSave: true });
+		if (!result || this.window.disposed) return;
+		draft.modelId = result.id.trim();
+		if (result.save) await this.save();
 	}
 
 	private copyBuiltinHeader(id: BuiltInClientHeaderProfileId): void {
@@ -155,15 +148,15 @@ class WorkbenchController {
 	}
 
 	private async template(draft: RequestHeaderProfileDraft): Promise<void> {
-		const choice = await this.window.choose(t("快速模板"), [
+		const result = await this.window.choose(t("快速模板"), [
 			{ id: "codex-cli", label: "Codex", description: t("OpenAI 兼容端点使用的 Codex Rust CLI 请求头。") },
 			{ id: "claude-code", label: "ClaudeCode", description: t("Anthropic 兼容端点常用的 ClaudeCode 请求头。") },
 			{ id: "antigravity-cli", label: "Antigravity CLI", description: ui("Gemini 接入默认使用的 Antigravity CLI 身份请求头。", "Default Antigravity CLI identity headers for Gemini providers.") },
 			{ id: "empty", label: t("清空"), description: t("清空当前请求头，重新手动填写。") },
-		]);
-		if (!choice) return;
-		if (Object.keys(draft.headers).length && !await this.window.confirm(t("快速模板"), ui("将替换草稿中的全部请求头。", "Replace all headers in this draft?"))) return;
-		draft.headers = { ...(choice === "empty" ? {} : BUILTIN_HEADERS[choice as BuiltInClientHeaderProfileId]) };
+		], undefined, { allowSave: true });
+		if (!result || this.window.disposed) return;
+		draft.headers = { ...(result.id === "empty" ? {} : BUILTIN_HEADERS[result.id as BuiltInClientHeaderProfileId]) };
+		if (result.save) await this.save();
 	}
 
 	private validate(errors: string[], field: string): boolean {
@@ -173,45 +166,42 @@ class WorkbenchController {
 		return false;
 	}
 
-	private applyChange(result: ConfigurationChangeResult): void {
+	private applyChange(result: ConfigurationChangeResult, saved = false): void {
 		this.state = result.document;
 		this.countProfileUsage();
 		if (this.section === "models" && !this.state.providers[this.providerId]) this.section = "providers";
-		this.window.notify([...result.messages, ...result.warnings].join("\n"), result.warnings.length > 0);
+		const summary = saved ? [result.warnings.length ? ui("已保存，但有警告", "Saved with warnings") : ui("已保存", "Saved"), ...result.warnings].join("\n") : undefined;
+		this.window.notify([...result.messages, ...result.warnings].join("\n"), result.warnings.length > 0, summary);
 	}
-	private async save(): Promise<boolean> {
+	private async save(): Promise<void> {
 		const edit = this.edit;
-		if (!edit || this.window.disposed) return false;
+		if (!edit || this.window.disposed) return;
 		const previousPageId = this.view().page.id;
 		try {
 			const latest = await readState();
-			if (this.window.disposed) return false;
+			if (this.window.disposed) return;
 			if (edit.kind === "provider") {
-				if (!this.validate(validateProviderDraft(edit.draft, latest, this.builtins, edit.originalId), "providerId")) return false;
-				const warnings = edit.originalId ? getProviderChangeWarnings(latest.providers[edit.originalId], edit.draft) : [];
-				if (warnings.length && !await this.window.confirm(t("请确认改动"), warnings.join("\n"))) return false;
-				if (this.window.disposed) return false;
-				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveProviderConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)));
+				if (!this.validate(validateProviderDraft(edit.draft, latest, this.builtins, edit.originalId), "providerId")) return;
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveProviderConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)), true);
 				edit.originalId = edit.draft.providerId;
 				this.providerId = edit.draft.providerId;
 				this.window.selectRow("providers", this.providerId);
 			} else if (edit.kind === "model") {
-				if (!this.validate(validateModelDraft(edit.draft, latest, edit.originalId), "modelId")) return false;
-				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveModelConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)));
+				if (!this.validate(validateModelDraft(edit.draft, latest, edit.originalId), "modelId")) return;
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveModelConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)), true);
 				edit.originalId = edit.draft.modelId.trim();
 				edit.draft.modelId = edit.originalId;
 				this.window.selectRow(`models:${this.providerId}`, edit.originalId);
 			} else {
-				if (!this.validate(validateRequestHeaderProfileDraft(edit.draft, latest, edit.originalId), NEW_HEADER_ROW)) return false;
-				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveRequestHeaderProfileConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)));
+				if (!this.validate(validateRequestHeaderProfileDraft(edit.draft, latest, edit.originalId), NEW_HEADER_ROW)) return;
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveRequestHeaderProfileConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)), true);
 				edit.originalId = edit.draft.profileId.trim();
 				edit.draft.profileId = edit.originalId;
 				this.window.selectRow("headers", edit.originalId);
 			}
 			this.markBaseline();
 			this.window.preservePageState(previousPageId);
-		} catch (error) { this.window.notify(t("保存失败：{error}", { error: formatUnknownError(error) }), true); return false; }
-		return true;
+		} catch (error) { this.window.notify(t("保存失败：{error}", { error: formatUnknownError(error) }), true); }
 	}
 
 	private async removeProvider(id: string): Promise<void> {
@@ -247,7 +237,8 @@ class WorkbenchController {
 	}
 
 	private async language(): Promise<void> {
-		const value = await this.window.choose("语言 / Language", [{ id: "zh-CN", label: "简体中文" }, { id: "en", label: "English" }], getUiLanguage());
+		const result = await this.window.choose("语言 / Language", [{ id: "zh-CN", label: "简体中文" }, { id: "en", label: "English" }], getUiLanguage());
+		const value = result?.id;
 		if ((value !== "zh-CN" && value !== "en") || value === getUiLanguage()) return;
 		await writeUiLanguage(value); setUiLanguage(value);
 	}
@@ -260,13 +251,12 @@ class WorkbenchController {
 		const page = this.basePage();
 		page.id = `edit-${edit.kind}:${edit.kind === "model" ? `${this.providerId}:` : ""}${edit.originalId ?? "+"}`;
 		page.dirty = this.dirty();
-		page.save = async () => { await this.save(); };
+		page.save = () => this.save();
 		if (edit.kind === "provider") {
 			page.title = edit.originalId ? `${edit.draft.providerId} / ${ui("接入设置", "Connection")}` : t("新建接入");
-			page.rows = providerFields(edit.draft, edit.originalId === undefined, this.state.requestHeaderProfiles, async () => {
-				if (await this.window.confirm(ui("清除 API key", "Clear API key"), ui("仅清除草稿中的认证值，保存后生效。", "Clear the draft credential; takes effect after saving."))) edit.draft.apiKey = "";
-			}, { visible: edit.keyVisible, toggle: () => { edit.keyVisible = !edit.keyVisible; } });
+			page.rows = providerFields(edit.draft, edit.originalId === undefined, this.state.requestHeaderProfiles, () => { edit.draft.apiKey = ""; }, { visible: edit.keyVisible, toggle: () => { edit.keyVisible = !edit.keyVisible; } });
 			page.summary = ui("接入可单独保存，不要求配置模型。", "Save the connection independently; no model is required.");
+			page.warning = edit.originalId ? getProviderChangeWarnings(this.state.providers[edit.originalId], edit.draft).join("\n") || undefined : undefined;
 			if (edit.originalId) page.actions = [{ key: "a", label: t("添加模型"), run: () => this.openModel() }];
 		} else if (edit.kind === "model") {
 			page.title = `${this.providerId} / ${edit.draft.modelId || t("添加模型")}`;

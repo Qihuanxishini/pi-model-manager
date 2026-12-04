@@ -86,13 +86,13 @@ pi install npm:pi-model-manager
    | `↑` / `↓` | Select a provider, model, field, or option |
    | `←` / `→` | Adjust enums, switches, or numeric presets; show/hide the API key; move the cursor during input |
    | `Tab` | Switch search input/list, or header name/value while editing a header row |
-   | `Enter` | Open, edit, or confirm; when adding a header, advance from name to value, then apply the row |
-   | `Ctrl+S` | Validate and save the object without leaving it |
+   | `Enter` | Open or edit; apply input/selection to the draft without saving; when adding a header, advance from name to value, then apply the row |
+   | `Ctrl+S` | Include the current input or selected option, validate and save the entire object, and stay in the editor |
    | `Ctrl+Enter` | Apply multiline JSON to the object draft |
    | `/` | Start searching the current list |
    | `PgUp` / `PgDn` | Page by visible rows, or scroll long confirmation details |
    | `?` | Read full field descriptions or result messages |
-   | `Esc` | Cancel a field; clear active search; otherwise go back one page, or exit from the provider list |
+   | `Esc` | Cancel the current field/selection or clear search first; from an editor, discard unsaved changes and go back; from the provider list, exit |
    | `N` / `D` / `H` / `L` | Provider list: create / delete provider / header library / choose language directly |
    | `A` / `E` / `D` | Model list: add model / edit provider / delete model |
    | `N` / `D` | Header list: create / delete custom profile; `Enter` views a built-in profile |
@@ -102,6 +102,10 @@ pi install npm:pi-model-manager
    Letter shortcuts are case-insensitive and remain ordinary characters during text entry or search. `Home` / `End` jump to list boundaries, or move the text cursor during input. A saved provider form also offers `A` to add a model.
 
 4. Enter connection settings for a new provider and press `Ctrl+S`. Then press `A` to add a model: discovery starts immediately and opens the upstream model list. Press `Esc` to cancel discovery or dismiss the list and enter an ID manually. You can also return and add models later.
+
+Provider, model, and header-profile edits are saved only with `Ctrl+S`, including directly from text inputs, multiline JSON, field options, upstream model lists, and template pickers. `Enter` only applies input or a selection to the draft. Leaving an editor, including jumping to Add model, discards changes made since the last save without a confirmation or an implicit save. Unsaved new objects are not created. While entering a field, `Esc` cancels only that input; press it again to leave the editor.
+
+Changed input shows Unsaved even before it is applied to the draft. Provider-wide impacts appear inline rather than requiring another confirmation when saving. A successful save shows Saved; validation or write failures retain the input and show an error. If persistence succeeds but subsequent synchronization has warnings, the status explicitly reports Saved with warnings; press `?` for full details. Deleting a saved provider, model, or header profile still requires a separate confirmation, which `Ctrl+S` does not accept. Language selection still takes effect immediately.
 
 Saving updates and enables the model, but it does not force the current session to switch models.
 
@@ -179,7 +183,7 @@ These headers only help API gateways that require a recognized client identity; 
 Custom profiles reject authentication-related sensitive headers. Put authentication material in the provider's API-key setting instead.
 
 The list always includes read-only ClaudeCode, Codex, and Antigravity CLI profiles; press `Enter` to inspect their fields and `C` to copy one into a custom profile. You can also create a custom profile and use `T` to apply a built-in template. The saved copy is independent and does not follow plugin updates.
-Header management lists profile names, field counts, and referencing-provider counts, including providers with no models. Narrow layouts move IDs into the details. Press `N` to create a blank profile with an editable, generated ID. Press `A`, enter the header name, `Enter`, value, and `Enter`. Existing fields open directly on the value; `Tab` switches name/value. `D` only deletes the selected header field, `T` applies a template, and `J` opens bulk JSON. All paths edit the same draft; `Ctrl+S` saves it. Names are checked case-insensitively for conflicts; invalid input is retained with an error. Deleting a whole profile lists affected providers before reverting them to automatic headers.
+Header management lists profile names, field counts, and referencing-provider counts, including providers with no models. Narrow layouts move IDs into the details. Press `N` to create a blank profile with an editable, generated ID. Press `A`, enter the header name, `Enter`, value, and `Enter`. Existing fields open directly on the value; `Tab` switches name/value. `D` only deletes the selected header field, `T` applies a template, and `J` opens bulk JSON. All paths edit the same draft; `Ctrl+S` saves it. Names are checked case-insensitively for conflicts; invalid input is retained with an error. A template replaces all headers in the draft without another confirmation: `Enter` only applies it to the draft, while `Ctrl+S` applies it and saves the whole profile. Deleting a whole profile lists affected providers before reverting them to automatic headers.
 
 Explicit native headers override built-in templates; selecting a custom profile gives its values final priority. Header names are merged case-insensitively. Custom `anthropic-beta` lists are preserved in full, including when Adaptive Thinking is enabled.
 

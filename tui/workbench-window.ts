@@ -2,7 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import * as native from "@earendil-works/pi-tui";
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import { formatUnknownError } from "../common.ts";
-import { ui, type Choice, type WorkbenchRow, type WorkbenchView } from "./workbench-types.ts";
+import { ui, type Choice, type ChoiceResult, type WorkbenchRow, type WorkbenchView } from "./workbench-types.ts";
 
 interface ListState { selected: string; query: string; offset: number }
 interface Picker {
@@ -12,12 +12,13 @@ interface Picker {
 	query: string;
 	searching: boolean;
 	searchable: boolean;
+	allowSave: boolean;
 	message?: string;
 	rank?: (ids: string[], query: string) => string[];
 	messageOffset: number;
 	messageHeight: number;
 	cache?: { query: string; options: Choice[] };
-	resolve: (id: string | undefined) => void;
+	resolve: (result: ChoiceResult | undefined) => void;
 }
 interface Editing {
 	row: WorkbenchRow;
@@ -57,7 +58,7 @@ export class ModelManagerWindow implements Component, Focusable {
 	private pageSize = 1;
 	private pickerPageSize = 1;
 	private tooSmall = false;
-	private notice?: { text: string; error: boolean };
+	private notice?: { text: string; error: boolean; summary?: string };
 
 	private tui: TUI;
 	private theme: Theme;
@@ -71,8 +72,8 @@ export class ModelManagerWindow implements Component, Focusable {
 	get disposed(): boolean { return this.closed; }
 	invalidate(): void { this.editing?.component.invalidate(); }
 	refresh(): void { if (!this.closed) this.tui.requestRender(); }
-	notify(text: string, error = false): void {
-		this.notice = { text: this.notice ? `${this.notice.text}\n${text}` : text, error: error || !!this.notice?.error };
+	notify(text: string, error = false, summary?: string): void {
+		this.notice = { text: this.notice ? `${this.notice.text}\n${text}` : text, error: error || !!this.notice?.error, summary: this.notice ? undefined : summary };
 		this.refresh();
 	}
 	focusContent(id?: string): void {
@@ -98,19 +99,20 @@ export class ModelManagerWindow implements Component, Focusable {
 		this.lists.clear();
 	}
 
-	async choose(title: string, options: Choice[], selected?: string, settings: { message?: string; searchable?: boolean; rank?: Picker["rank"] } = {}): Promise<string | undefined> {
+	async choose(title: string, options: Choice[], selected?: string, settings: { message?: string; searchable?: boolean; rank?: Picker["rank"]; allowSave?: boolean } = {}): Promise<ChoiceResult | undefined> {
 		if (this.closed) return undefined;
 		return new Promise((resolve) => {
 			this.pickerInput.setValue("");
-			this.picker = { title, options, selected: selected ?? options[0]?.id ?? "", query: "", searching: false, searchable: settings.searchable ?? false, messageOffset: 0, messageHeight: 1, ...settings, resolve };
+			this.picker = { title, options, selected: selected ?? options[0]?.id ?? "", query: "", searching: false, searchable: false, allowSave: false, messageOffset: 0, messageHeight: 1, ...settings, resolve };
 			this.refresh();
 		});
 	}
 
 	async confirm(title: string, message: string): Promise<boolean> {
-		return await this.choose(title, [
+		const result = await this.choose(title, [
 			{ id: "cancel", label: ui("取消", "Cancel") }, { id: "confirm", label: ui("确认", "Confirm") },
-		], "cancel", { message }) === "confirm";
+		], "cancel", { message });
+		return result?.id === "confirm";
 	}
 
 	async wait<T>(label: string, operation: () => Promise<T>, abort?: () => void): Promise<T> {
@@ -159,6 +161,7 @@ export class ModelManagerWindow implements Component, Focusable {
 
 	editRow(row: WorkbenchRow | undefined): void {
 		if (!row) return;
+		this.notice = undefined;
 		if (row.pair) {
 			const name = new native.Input(); name.setValue(row.pair.name);
 			const value = new native.Input(); value.setValue(row.pair.value);
@@ -173,10 +176,20 @@ export class ModelManagerWindow implements Component, Focusable {
 			else component.setValue(row.edit.value);
 			this.editing = { row, component, multiline };
 		} else if (row.options && row.select) this.run(async () => {
-			const value = await this.choose(row.label, row.options!, row.selected, { searchable: row.options!.length > 6 });
-			if (value !== undefined) await row.select!(value);
+			const result = await this.choose(row.label, row.options!, row.selected, { searchable: row.options!.length > 6, allowSave: !!this.getView().page.save });
+			if (!result || this.closed) return;
+			await row.select!(result.id);
+			if (result.save && !this.closed) await this.getView().page.save?.();
 		});
 		else if (row.activate) this.run(row.activate);
+	}
+
+	private hasPendingInput(): boolean {
+		if (!this.editing) return false;
+		const { component, row, pair } = this.editing;
+		if (pair) return pair.name.getValue() !== row.pair!.name || pair.value.getValue() !== row.pair!.value;
+		const value = component instanceof native.Editor ? component.getExpandedText() : component.getValue();
+		return value !== row.edit!.value;
 	}
 
 	private finishEdit(): boolean {
@@ -234,7 +247,7 @@ export class ModelManagerWindow implements Component, Focusable {
 			return;
 		}
 		if (matches(data, "?") || matches(data, "shift+/")) {
-			const message = [this.notice?.text, rowDescription(list.selected), view.page.summary, view.page.details, this.hints(view).map(([key, label]) => `${key} ${label}`).join(" · ")].filter(Boolean).join("\n");
+			const message = [this.notice?.text, view.page.warning, rowDescription(list.selected), view.page.summary, view.page.details, this.hints(view).map(([key, label]) => `${key} ${label}`).join(" · ")].filter(Boolean).join("\n");
 			this.run(async () => { await this.choose(ui("详细信息", "Details"), [{ id: "back", label: ui("返回", "Back") }], "back", { message }); });
 			return;
 		}
@@ -270,7 +283,7 @@ export class ModelManagerWindow implements Component, Focusable {
 
 	private handlePicker(data: string): void {
 		const picker = this.picker!;
-		const finish = (value?: string) => { this.picker = undefined; picker.resolve(value); };
+		const finish = (result?: ChoiceResult) => { this.picker = undefined; picker.resolve(result); };
 		const options = this.pickerOptions(picker);
 		if (!options.some((option) => option.id === picker.selected)) picker.selected = options[0]?.id ?? "";
 		if (matches(data, "escape")) {
@@ -282,7 +295,11 @@ export class ModelManagerWindow implements Component, Focusable {
 			picker.messageOffset = Math.max(0, picker.messageOffset + (matches(data, "pageUp") ? -1 : 1) * picker.messageHeight);
 			return;
 		}
-		if (matches(data, "enter")) { if (options.some((option) => option.id === picker.selected)) finish(picker.selected); return; }
+		if (matches(data, "enter") || matches(data, "ctrl+s")) {
+			const save = matches(data, "ctrl+s");
+			if ((!save || picker.allowSave) && options.some((option) => option.id === picker.selected)) finish({ id: picker.selected, save });
+			return;
+		}
 		if (picker.searchable && matches(data, "tab")) { picker.searching = !picker.searching; this.pickerInput.setValue(picker.query); return; }
 		if (picker.searchable && !picker.searching && matches(data, "/")) { picker.searching = true; this.pickerInput.setValue(picker.query); return; }
 		const cursorKey = matches(data, "home") || matches(data, "end");
@@ -396,12 +413,13 @@ export class ModelManagerWindow implements Component, Focusable {
 	}
 
 	private hints(view: WorkbenchView): [string, string][] {
-		if (this.editing) return [[this.editing.multiline ? "Ctrl+Enter" : "Enter", ui("完成", "Apply")], ...(this.editing.pair ? [["Tab", ui("名称/值", "Name/value")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ["Esc", ui("取消字段", "Cancel field")]];
-		if (this.picker) return [["↑↓", ui("选择", "Select")], ["Enter", ui("确认", "Confirm")], ...(this.picker.message ? [["PgUp/PgDn", ui("阅读", "Read")] as [string, string]] : this.picker.searchable ? [["/", ui("搜索", "Search")] as [string, string], ["Tab", ui("列表/输入", "List/input")] as [string, string]] : []), ["Esc", ui("返回", "Back")]];
+		if (this.editing) return [[this.editing.multiline ? "Ctrl+Enter" : "Enter", ui("完成输入", "Apply input")], ...(this.editing.pair ? [["Tab", ui("名称/值", "Name/value")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ["Esc", ui("取消字段", "Cancel field")]];
+		if (this.picker) return [["↑↓", ui("选择", "Select")], ["Enter", ui("确认", "Confirm")], ...(this.picker.allowSave ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ...(this.picker.message ? [["PgUp/PgDn", ui("阅读", "Read")] as [string, string]] : this.picker.searchable ? [["/", ui("搜索", "Search")] as [string, string], ["Tab", ui("列表/输入", "List/input")] as [string, string]] : []), ["Esc", this.picker.searching || this.picker.query ? ui("清空搜索", "Clear search") : ui("返回", "Back")]];
 		if (this.busy) return this.busy.abort ? [["Esc", ui("取消", "Cancel")]] : [];
 		if (this.searching) return [["↑↓", ui("选择", "Select")], ["Enter", ui("进入", "Open")], ["Tab", ui("回列表", "List")], ["Esc", ui("清空搜索", "Clear search")]];
-		const selected = this.currentRows(view).selected;
-		return [["↑↓", ui("选择", "Select")], ["Enter", view.page.enterLabel ?? ui("编辑", "Edit")], ...(selected?.adjust ? [["←→", ui("切换", "Adjust")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ...[...(selected?.actions ?? []), ...view.page.actions].map((action): [string, string] => [action.key.toUpperCase(), action.label]), ...(view.page.searchable ? [["/", ui("搜索", "Search")] as [string, string]] : []), ["Esc", ui("返回", "Back")], ["?", ui("详情", "Details")]];
+		const list = this.currentRows(view);
+		const backLabel = list.state.query ? ui("清空搜索", "Clear search") : view.page.dirty ? ui("放弃并返回", "Discard & back") : ui("返回", "Back");
+		return [["↑↓", ui("选择", "Select")], ["Enter", view.page.enterLabel ?? ui("编辑", "Edit")], ...(list.selected?.adjust ? [["←→", ui("切换", "Adjust")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ...[...(list.selected?.actions ?? []), ...view.page.actions].map((action): [string, string] => [action.key.toUpperCase(), action.label]), ...(view.page.searchable ? [["/", ui("搜索", "Search")] as [string, string]] : []), ["Esc", backLabel], ["?", ui("详情", "Details")]];
 	}
 
 	render(width: number): string[] {
@@ -411,7 +429,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		if (this.tooSmall) return [native.truncateToWidth(ui("请放大终端 · Esc 返回", "Enlarge terminal · Esc back"), width)];
 		const inner = width - 4;
 		const title = plain(this.picker?.title ?? `${ui("模型管理", "Model manager")} / ${view.page.title}${this.editing?.multiline ? ` / ${this.editing.row.label}` : ""}`);
-		const dirty = !this.picker && view.page.dirty ? this.theme.fg("warning", ui("  ● 未保存", "  ● Unsaved")) : "";
+		const dirty = !this.picker && (view.page.dirty || this.hasPendingInput()) ? this.theme.fg("warning", ui("  ● 未保存", "  ● Unsaved")) : "";
 		const heading = native.truncateToWidth(` ${title}`, Math.max(1, width - 3 - native.visibleWidth(dirty))) + dirty + " ";
 		const border = (text: string) => this.theme.fg("borderMuted", text);
 		const lines = [border("╭") + this.theme.bold(this.theme.fg("accent", heading)) + border("─".repeat(Math.max(0, width - 2 - native.visibleWidth(heading)))) + border("╮")];
@@ -420,8 +438,8 @@ export class ModelManagerWindow implements Component, Focusable {
 		let footer = native.wrapTextWithAnsi(hints.map(([key, label]) => `${this.theme.bold(this.theme.fg("accent", key))} ${this.theme.fg("text", label)}`).join("  "), inner);
 		if (footer.length > Math.max(2, Math.floor(height / 3))) footer = native.wrapTextWithAnsi(this.theme.bold(this.theme.fg("accent", hints.map(([key]) => key).join("  "))), inner);
 		const selected = this.currentRows(view).selected;
-		const description = this.editing?.error ?? this.notice?.text ?? rowDescription(selected) ?? view.page.summary;
-		const detailLimit = height >= 16 ? 2 : this.notice || this.editing?.error ? 1 : 0;
+		const description = this.editing?.error ?? this.notice?.summary ?? this.notice?.text ?? view.page.warning ?? rowDescription(selected) ?? view.page.summary;
+		const detailLimit = height >= 16 ? 2 : this.notice || this.editing?.error || view.page.warning ? 1 : 0;
 		const detail = !this.picker && !this.busy && description ? description.split("\n").flatMap((line) => native.wrapTextWithAnsi(plain(line), inner)).slice(0, detailLimit) : [];
 		this.bodyHeight = Math.max(1, height - 3 - footer.length - detail.length);
 		let body: string[];
@@ -431,7 +449,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		else body = this.listLines(view, inner, this.bodyHeight);
 		for (const line of body.slice(0, this.bodyHeight)) lines.push(frame(line));
 		lines.push(border(`├${"─".repeat(width - 2)}┤`));
-		for (const line of detail) lines.push(frame(this.theme.fg(this.editing?.error || this.notice?.error ? "error" : this.notice ? "success" : "text", line)));
+		for (const line of detail) lines.push(frame(this.theme.fg(this.editing?.error || this.notice?.error ? "error" : this.notice ? "success" : view.page.warning ? "warning" : "text", line)));
 		for (const line of footer) lines.push(frame(line));
 		lines.push(border(`╰${"─".repeat(width - 2)}╯`));
 		return lines;
