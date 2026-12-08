@@ -161,6 +161,8 @@ const ENGLISH_MESSAGES = {
 	"{path}.oldSource 必须是字符串或 null": "{path}.oldSource must be a string or null",
 	"{path} 缺少有效内容或签名": "{path} is missing valid content or a signature",
 	"{path} 内容签名校验失败": "Content signature verification failed for {path}",
+	"模型目录刷新已取消": "Model catalog refresh was cancelled",
+	"模型覆盖配置已存在：{modelId}": "Model override configuration already exists: {modelId}",
 	"事务意图文件格式无效": "The transaction intent file is invalid",
 	"{path} 的当前内容既不是事务旧版本，也不是目标版本；已保留 {transactionPath}，不会覆盖外部修改。": "The current content of {path} matches neither the old nor target transaction version; {transactionPath} was retained and external changes will not be overwritten.",
 	"{path} 写入后内容签名不匹配；已保留 {transactionPath} 供恢复。": "The content signature of {path} did not match after writing; {transactionPath} was retained for recovery.",

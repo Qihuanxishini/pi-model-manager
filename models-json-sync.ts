@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import settingsFileLock from "proper-lockfile";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { minimatch } from "minimatch";
 import { atomicWriteText } from "./atomic-write.ts";
 import { cloneJson, formatUnknownError, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
@@ -30,6 +31,7 @@ import {
 	type ModelsJsonProviderEntry,
 } from "./models-json-manager.ts";
 import { buildPersistedModelHeaders } from "./model-request-headers.ts";
+import { normalizeThinkingLevelMap } from "./presets/thinking.ts";
 import { toNativeBaseUrl } from "./runtime-base-url.ts";
 import type {
 	StateDocument,
@@ -158,6 +160,35 @@ export function buildSynchronizedModelsDocument(
 		nextDocument = setProviderInDoc(nextDocument, providerId, entry);
 	}
 	return nextDocument;
+}
+
+/** 只修正受管理模型的档位映射，不改写其它原生字段或未接管接入。 */
+export function normalizeManagedThinkingMaps(source: ModelsJsonDocument, state: StateDocument): ModelsJsonDocument {
+	let result = source;
+	for (const [providerId, provider] of Object.entries(state.providers)) {
+		const entry = source.providers[providerId];
+		if (!provider.managed || !entry?.models) continue;
+		let changed = false;
+		let overrides = entry.modelOverrides;
+		const models = entry.models.map((model) => {
+			const override = entry.modelOverrides?.[model.id];
+			const reasoning = isObjectRecord(override) && typeof override.reasoning === "boolean" ? override.reasoning : model.reasoning;
+			const map = normalizeThinkingLevelMap(reasoning ?? false);
+			if (!map) return model;
+			if (isObjectRecord(override) && override.thinkingLevelMap !== undefined && !isDeepStrictEqual(override.thinkingLevelMap, map)) {
+				overrides = { ...overrides, [model.id]: { ...override, thinkingLevelMap: map } };
+				changed = true;
+			}
+			if (isDeepStrictEqual(model.thinkingLevelMap, map)) return model;
+			changed = true;
+			return { ...model, thinkingLevelMap: map };
+		});
+		if (changed) {
+			const next = { ...entry, models, ...(overrides ? { modelOverrides: overrides } : {}) };
+			result = { ...result, providers: { ...result.providers, [providerId]: next } };
+		}
+	}
+	return result;
 }
 
 /** 版本升级只转换地址字段，保留源文件中的模型、兼容参数及其他扩展字段。 */

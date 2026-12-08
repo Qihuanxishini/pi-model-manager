@@ -135,6 +135,7 @@ async function requestModelIds(
 	api: ApiKind,
 	proxyConfig: ModelListProxyConfig | undefined,
 	signal: AbortSignal,
+	redactionSecrets: readonly string[],
 ): Promise<string[]> {
 	throwIfAborted(signal);
 	let temporaryProxyRoute: TemporaryLocalProxyRoute | undefined;
@@ -154,7 +155,7 @@ async function requestModelIds(
 				: response.status === 404 ? t("模型列表接口不存在，可继续手动添加模型")
 				: response.status === 429 ? t("模型列表请求被限流，请稍后重试")
 				: response.status >= 500 ? t("模型列表上游服务异常") : t("模型列表请求失败");
-			throw new Error(`${reason} (HTTP ${response.status}): ${text.slice(0, 240)}`);
+			throw new Error(`${reason} (HTTP ${response.status}): ${redactSensitiveText(text, redactionSecrets).slice(0, 240)}`);
 		}
 		return extractValidatedModelIds(JSON.parse(text), api);
 	} finally {
@@ -215,6 +216,7 @@ async function fetchModelIdsWithSignal(
 		params.api,
 		proxyConfig,
 		signal,
+		redactionSecrets,
 	);
 	return { status: "loaded", modelIds };
 }

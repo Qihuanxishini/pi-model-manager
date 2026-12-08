@@ -19,6 +19,10 @@ import type {
 } from "../types.ts";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 
+export function plainTerminalText(text: string): string {
+	return text.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
+}
+
 export function maskSecret(value: string | undefined): string {
 	if (!value) return t("<未填写>");
 	return "********";
@@ -40,7 +44,7 @@ interface FixedColumn {
 }
 
 export function fitColumn(text: string, columns: number, align: ColumnAlign = "left"): string {
-	const clipped = truncateToWidth(text, columns, "…");
+	const clipped = truncateToWidth(plainTerminalText(text), columns, "…");
 	const pad = " ".repeat(Math.max(0, columns - visibleWidth(clipped)));
 	return align === "right" ? pad + clipped : clipped + pad;
 }
@@ -212,8 +216,8 @@ export function getModelColumnWidths(models: readonly StoredModel[]): Required<P
 	let longestId = 0;
 	let longestName = 0;
 	for (const model of models) {
-		longestId = Math.max(longestId, visibleWidth(model.id));
-		longestName = Math.max(longestName, visibleWidth(formatModelNameCell(model)));
+		longestId = Math.max(longestId, visibleWidth(plainTerminalText(model.id)));
+		longestName = Math.max(longestName, visibleWidth(plainTerminalText(formatModelNameCell(model))));
 	}
 	return {
 		modelIdWidth: Math.min(MODEL_ID_COLUMN_LIMIT, Math.max(MODEL_ID_COLUMN_MIN, longestId)),

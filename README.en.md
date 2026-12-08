@@ -24,7 +24,7 @@ The window is capped at 128 columns and 32 rows. Short lists shrink to their con
 
 Provider settings are grouped into Connection, Authentication & headers, and Transport & compatibility. Left/right adjusts enums, switches, and numeric presets. Text uses native Input directly in the selected row; header JSON uses the native multiline Editor in the same window. Pressing `Enter` on Base URL starts with an empty input for a new provider and preserves the current address for a saved provider. Cancelling input leaves the draft unchanged. API keys are masked by default; use `←` / `→` on the API key row to show/hide the configured value. Leaving the editor hides it again. Environment variables and commands are shown as references, never evaluated. `Enter` accepts a replacement; empty input keeps the value. Clearing a credential is a separate field action. Proxy URL editing starts empty and preserves the stored URL when left blank; it never pre-fills saved proxy credentials.
 
-Saving keeps the current field open. If persistence succeeds but registry or runtime refresh fails, a warning explicitly reports that the configuration was saved. The editor adopts the saved identity, allowing further edits or `/reload` to retry activation. Leaving a modified object offers Save and continue / Discard changes / Keep editing. Providers save independently without any models. Failed discovery, an empty result, or deleting the last model never deletes a saved provider.
+Saving keeps the current field open. If persistence succeeds but registry or runtime refresh fails, a warning explicitly reports that the configuration was saved. The editor adopts the saved identity, allowing further edits or `/reload` to retry activation. Leaving an editor discards changes since the last save without a confirmation or an implicit save. Providers save independently without any models. Failed discovery, an empty result, or deleting the last model never deletes a saved provider.
 
 ## Features
 
@@ -119,7 +119,7 @@ Each provider can define:
 - Provider-specific HTTP(S) proxy
 - Zero or more models
 
-Pressing `A` to add a model starts discovery automatically. Editing an existing model does not send a request automatically; choose Upstream model list to fetch on demand. The complete discovery flow shares one 10-second limit and can be cancelled with `Esc`. Discovery uses the same API root and configured credentials as chat, and distinguishes authentication failures, missing endpoints, rate limits, and upstream errors. Failure, empty results, or cancellation leave the add form open for manual ID entry. There is no automatic retry.
+Pressing `A` to add a model starts discovery automatically. Editing an existing model does not send a request automatically; choose Upstream model list to fetch on demand. Discovery sets a 10-second timeout and supports cancellation with `Esc`. However, Pi currently executes `!command` authentication/header commands synchronously: timeout and cancellation may be delayed during execution, so the limit is not a wall-clock guarantee including those commands. Discovery uses the same API root and configured credentials as chat, and distinguishes authentication failures, missing endpoints, rate limits, and upstream errors. Failure, empty results, or cancellation leave the add form open for manual ID entry. There is no automatic retry.
 
 Base URL represents the API root, to which the protocol endpoint is appended. For example, Anthropic with `https://gw.example.com/xxx` uses `/xxx/messages` for chat and `/xxx/models` for discovery. When entering a URL or switching protocols in the provider editor, a bare domain gets `/v1` for OpenAI / Anthropic or `/v1beta` for Gemini, including custom gateway domains. Gemini converts a final `/v1` path segment to `/v1beta`; switching from Gemini back to OpenAI / Anthropic converts a final `/v1beta` to `/v1`. The host, port, and path prefix are preserved, as are other explicit paths such as `/custom`, `/v1alpha`, and `/v2`.
 
@@ -149,6 +149,8 @@ Model capabilities include:
 - OpenAI Responses Standard / Fast / Ultrafast service tiers
 - Context window and maximum output tokens
 
+Numeric input supports decimal `K` / `M`. Unitless values below 1000 retain the shorthand meaning of K. Existing small values are prefilled with an explicit unit (for example, `512` becomes `0.512K`), so confirming unchanged input preserves the original value.
+
 ### Responses service tiers
 
 For managed providers using `openai-responses`, the model editor shows **Fast mode**. Unmanaged providers hide this option and show a prompt to save the provider configuration first. Cycle through the three tiers with `←` / `→`, or press `Enter` for the full descriptions. The model list also shows the selected tier. The Chinese UI uses 标准 / Fast / Ultrafast.
@@ -164,6 +166,8 @@ An explicit `service_tier` already present in the request takes precedence and i
 Fast and Ultrafast require support from the upstream service, account, and model, and may incur additional charges. The extension only injects request parameters; it does not detect the tier ultimately served or billed. Refer to the upstream response and billing records.
 
 ## Client-header profiles
+
+Pi's current extension request hooks do not expose the physical target of a virtual-model route. With `pi-virtual`, built-in headers and payload enhancements based on the selected model may not apply. Select the physical model directly when these enhancements are required.
 
 | Profile | Behavior |
 | --- | --- |
@@ -201,6 +205,8 @@ The extension generates client headers, proxy routes, and dynamic registrations 
 Plugin configuration writes are serialized with a cross-process lock, and `enabledModels` also honors Pi's `proper-lockfile` lock. An intent journal makes the `models.json` / `state.json` pair recoverable after interruption, and readers reject an in-progress half-written pair. External editors do not honor these locks, so content hashes are still checked before saving; an external change cancels the save instead of being overwritten.
 
 The configuration lock records both PID and system process start time to detect PID reuse; elapsed lock age never evicts an active owner. A failed identity query does not reclaim a potentially active lock, and writes cannot acquire a lock without verifying their own process identity. Queries use `pwsh` on Windows, `/proc` on Linux, and `/bin/ps` on macOS. The current process identity is cached within that process.
+
+Existing `thinkingLevelMap` values on managed reasoning models, including matching `modelOverrides`, are synchronized to the complete same-name map on startup or save. This prevents disk overrides from restoring old restrictions in the host catalog; unmanaged providers are unchanged. Post-save catalog refresh uses local configuration only, without provider network refreshes.
 
 Older configurations migrate to v6 metadata, preserving final chat addresses and removing persisted built-in header copies. A pre-migration snapshot of both files is stored as `configuration-v6-*.json` in the extension configuration directory. These snapshots contain raw configuration and must be protected like credential files. A rollback requires restoring the matching code, `models.json`, and `state.json` together.
 

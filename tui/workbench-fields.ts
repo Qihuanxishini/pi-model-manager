@@ -100,7 +100,7 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 export function modelFields(draft: ModelDraft, discover: () => Promise<void>): WorkbenchRow[] {
 	const rows: WorkbenchRow[] = [
 		text("modelId", t("模型 ID"), draft.modelId, (value) => { if (!value) throw new Error(t("模型 ID 不能为空")); draft.modelId = value; }),
-		{ id: "fetch", label: t("上游模型列表"), value: ui("拉取并选择…", "Fetch and select…"), activate: discover, description: ui("最多 10 秒，Esc 取消；也可直接编辑模型 ID。", "Up to 10 seconds, Esc cancels; model IDs can also be entered manually.") },
+		{ id: "fetch", label: t("上游模型列表"), value: ui("拉取并选择…", "Fetch and select…"), activate: discover, description: ui("10 秒超时，Esc 取消；宿主 !command 鉴权执行期间，超时与取消可能延迟生效。也可手填模型 ID。", "10-second timeout; Esc cancels. Host !command authentication may delay timeout and cancellation. IDs can also be entered manually.") },
 		text("modelName", t("显示名称"), draft.modelName, (value) => { draft.modelName = value; }, t("默认 = 模型 ID")),
 		toggle("visionInput", t("视觉支持"), draft.inputKinds.includes("image"), (value) => { draft.inputKinds = value ? ["text", "image"] : ["text"]; }),
 		toggle("reasoning", "Thinking", draft.reasoningMode === "enabled", (value) => { draft.reasoningMode = value ? "enabled" : "disabled"; }),
@@ -115,11 +115,11 @@ export function modelFields(draft: ModelDraft, discover: () => Promise<void>): W
 		{ id: "ultrafast", label: "Ultrafast", description: t("Ultrafast — service_tier=ultrafast，需上游支持且可能产生额外费用") },
 	], (value) => { draft.openAIServiceTier = value === "default" ? undefined : value; }));
 	for (const [id, label, presets] of [["contextWindow", t("上下文窗口"), CONTEXT_WINDOW_PRESETS], ["maxTokens", t("最大输出"), MAX_TOKENS_PRESETS]] as const) {
-		rows.push({ ...text(id, label, String(draft[id]), (value) => {
+		rows.push({ ...text(id, label, draft[id] < 1000 ? `${draft[id] / 1000}K` : String(draft[id]), (value) => {
 			const parsed = parsePositiveIntegerWithUnit(value);
 			if (!Number.isSafeInteger(parsed) || parsed! <= 0) throw new Error(t("{label} 必须是正整数", { label }));
 			draft[id] = parsed!;
-		}, ui("←→ 调整预设；Enter 自定义，支持 K / M（十进制）。", "←→ presets; Enter for custom values, supports decimal K / M.")), adjust: (direction) => {
+		}, ui("←→ 调整预设；Enter 自定义，支持 K / M（十进制）；无单位且小于 1000 按 K 解释。", "←→ presets; Enter for custom values. Decimal K / M; unitless values below 1000 mean K.")), adjust: (direction) => {
 			draft[id] = cycleNumericPreset(draft[id], presets, direction === -1 ? "left" : "right");
 		} });
 	}

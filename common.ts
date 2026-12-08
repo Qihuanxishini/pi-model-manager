@@ -8,6 +8,7 @@ export function isObjectRecord(value: unknown): value is Record<string, unknown>
 
 export function stripJsonNoise(source: string): string {
 	return source
+		.replace(/^\uFEFF/, "")
 		.replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, (match) => (match.startsWith('"') ? match : ""))
 		.replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (match, tail) => tail ?? (match.startsWith('"') ? match : ""));
 }

@@ -67,6 +67,7 @@ function readCostTier(value: unknown): TokenCostTier | undefined {
 	const inputTokensAbove = value.inputTokensAbove;
 	if (typeof inputTokensAbove !== "number" || !Number.isFinite(inputTokensAbove) || inputTokensAbove < 0) return undefined;
 	return {
+		...cloneJson(value),
 		inputTokensAbove,
 		input: readNonNegativeNumber(value.input),
 		output: readNonNegativeNumber(value.output),
@@ -79,6 +80,7 @@ function readModelCost(model: ModelsJsonModelEntry): TokenCost {
 	const cost = model.cost;
 	if (!cost) return { ...ZERO_COST };
 	const stored: TokenCost = {
+		...cloneJson(cost),
 		input: readNonNegativeNumber(cost.input),
 		output: readNonNegativeNumber(cost.output),
 		cacheRead: readNonNegativeNumber(cost.cacheRead),
@@ -142,7 +144,7 @@ function buildStoredModelFromModelsJson(
 		maxTokens: model.maxTokens && model.maxTokens > 0 ? model.maxTokens : 16000,
 		cost: readModelCost(model),
 	};
-	if (explicitApi && explicitApi !== providerApi) stored.api = explicitApi;
+	if (explicitApi) stored.api = explicitApi;
 	let modelBaseUrl = model.baseUrl ?? providerBaseUrl;
 	if (managed && model.baseUrl) {
 		modelBaseUrl = fromNativeBaseUrl(effectiveApi, model.baseUrl, modelMetadata?.anthropicApiRoot, metadata.version < 5);
@@ -154,7 +156,7 @@ function buildStoredModelFromModelsJson(
 			: providerNativeBaseUrl;
 		modelBaseUrl = fromNativeBaseUrl(effectiveApi, inheritedBaseUrl, modelMetadata?.anthropicApiRoot);
 	}
-	if (modelBaseUrl !== providerBaseUrl) stored.baseUrl = modelBaseUrl;
+	if (model.baseUrl !== undefined || modelBaseUrl !== providerBaseUrl) stored.baseUrl = modelBaseUrl;
 	if (nativeHeaders) stored.headers = nativeHeaders;
 	if (model.name) stored.name = model.name;
 	const thinkingLevelMap = normalizeThinkingLevelMap(stored.reasoning);

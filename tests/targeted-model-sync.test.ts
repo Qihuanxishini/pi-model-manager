@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renameModelInDoc, type ModelsJsonDocument } from "../models-json-manager.ts";
-import { buildModelFromDraft, createModelDraftFromStoredModel } from "../state-document.ts";
+import { buildModelFromDraft, createModelDraftFromStoredModel, upsertModelInDocument } from "../state-document.ts";
+import { stripJsonNoise } from "../common.ts";
 import { createEmptyMetadata } from "../state-metadata-store.ts";
 import { buildStateDocumentFromModelsJson } from "../state-store.ts";
 import {
@@ -186,6 +187,42 @@ test("Model 删除只删除目标节点，最后一个 Model 删除后保留 Pro
 	assert.deepEqual(emptyProvider.providers.managed!.models, []);
 	assert.equal(emptyProvider.providers.managed!.providerExtension, "keep-provider");
 	assert.deepEqual(emptyProvider.providers.external, source.providers.external);
+});
+
+test("模型独有的连接与成本扩展在普通编辑后保真，支持 BOM 配置", async () => {
+	const source: ModelsJsonDocument = JSON.parse(stripJsonNoise('\uFEFF' + JSON.stringify({ providers: { managed: {
+		models: [{ id: "edited", api: "openai-responses", baseUrl: "https://fixture.test/v1",
+			cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, imageOutput: 3,
+				tiers: [{ inputTokensAbove: 1000, input: 2, output: 3, cacheRead: 0, cacheWrite: 0, extension: "keep" }] } }],
+	} } })));
+	const state = await buildStateDocumentFromModelsJson(source, createEmptyMetadata());
+	const provider = state.providers.managed!;
+	const draft = createModelDraftFromStoredModel("managed", provider, provider.models[0]!);
+	draft.modelName = "Renamed display";
+	const updated = upsertModelInDocument(state, draft, { replacedModelId: "edited" });
+	const saved = buildModelsDocumentWithSynchronizedModel(updated, source, "managed", "edited");
+	assert.equal(saved.providers.managed!.api, undefined);
+	assert.equal(saved.providers.managed!.baseUrl, undefined);
+	assert.equal(saved.providers.managed!.models![0]!.api, "openai-responses");
+	assert.equal(saved.providers.managed!.models![0]!.baseUrl, "https://fixture.test/v1");
+	assert.deepEqual(saved.providers.managed!.models![0]!.cost, source.providers.managed!.models![0]!.cost);
+});
+
+test("模型重命名同步覆盖项并拒绝覆盖目标已有配置", async () => {
+	const source = createSource();
+	source.providers.managed!.modelOverrides = { edited: { maxTokens: 1000 }, untouched: { name: "keep" } };
+	const state = await buildStateDocumentFromModelsJson(source, createEmptyMetadata());
+	const provider = state.providers.managed!;
+	const draft = createModelDraftFromStoredModel("managed", provider, provider.models[1]!);
+	draft.modelId = "renamed";
+	const next = upsertModelInDocument(state, draft, { replacedModelId: "edited" });
+	const raw = renameModelInDoc(source, "managed", "edited", "renamed");
+	const expected = { renamed: { maxTokens: 1000 }, untouched: { name: "keep" } };
+	assert.deepEqual(next.providers.managed!.modelOverrides, expected);
+	assert.deepEqual(raw.providers.managed!.modelOverrides, expected);
+	assert.ok(source.providers.managed!.modelOverrides.edited);
+	source.providers.managed!.modelOverrides.renamed = { name: "existing override" };
+	assert.throws(() => renameModelInDoc(source, "managed", "edited", "renamed"), /覆盖配置已存在/);
 });
 
 test("Provider 级同步不改写未列入目标集合的原生 Provider", () => {

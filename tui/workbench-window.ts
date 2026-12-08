@@ -2,6 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import * as native from "@earendil-works/pi-tui";
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import { formatUnknownError } from "../common.ts";
+import { plainTerminalText as plain } from "./ui-helpers.ts";
 import { ui, type Choice, type ChoiceResult, type WorkbenchRow, type WorkbenchView } from "./workbench-types.ts";
 
 interface ListState { selected: string; query: string; offset: number }
@@ -31,10 +32,6 @@ interface Editing {
 function fit(text: string, width: number): string {
 	const line = native.truncateToWidth(text, Math.max(0, width), "…");
 	return line + " ".repeat(Math.max(0, width - native.visibleWidth(line)));
-}
-
-function plain(text: string): string {
-	return text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 }
 
 function matches(data: string, key: string): boolean { return native.matchesKey(data, key as native.KeyId); }

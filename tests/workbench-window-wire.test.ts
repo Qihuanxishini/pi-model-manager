@@ -61,6 +61,25 @@ test("工作台凭据：默认脱敏、主动显隐及编辑不回填代理认�
 	} finally { window.dispose(); }
 });
 
+test("工作台数字字段：小值回填无修改提交保持原值", { skip: !realRuntime }, async () => {
+	const { modelFields } = await import("../tui/workbench-fields.ts");
+	const { createModelDraftForStoredProvider } = await import("../state-document.ts");
+	const draft = createModelDraftForStoredProvider("fixture", { api: "openai-responses", baseUrl: "https://fixture.test/v1", models: [], managed: false, clientHeaderProfile: "disabled" } as any);
+	const view = (): WorkbenchView => ({ page: { id: "numbers", title: "Numbers", rows: modelFields(draft, async () => {}), actions: [], save() {}, back() {} } });
+	const window = new ModelManagerWindow(tui, theme, view, () => {});
+	try {
+		for (const field of ["contextWindow", "maxTokens"] as const) {
+			for (const value of [1, 512, 999, 1000, 16384]) {
+				draft[field] = value;
+				window.focusContent(field);
+				window.handleInput("\r");
+				window.handleInput("\r");
+				assert.equal(draft[field], value);
+			}
+		}
+	} finally { window.dispose(); }
+});
+
 test("工作台提交边界：registry/runtime 故障后采用已保存身份并允许再次保存", { skip: !realRuntime, timeout: 10_000 }, async () => {
 	const agentDir = await mkdtemp(join(process.cwd(), ".workbench-fixture-"));
 	process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -121,6 +140,19 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		assert.equal(models.length, 1);
 		assert.equal(models[0]!.id, "renamed-model");
 		assert.equal(models[0]!.name, "Edited model");
+		await writeFile(modelsPath, "{ invalid config");
+		window!.handleInput("\x1b");
+		for (let attempt = 0; attempt < 100 && (window as any).running; attempt++) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		assert.equal((window as any).running, false);
+		assert.equal(page().id, "models:saved-provider", "读取失败不能困住编辑页");
+		assert.equal(page(), page(), "列表重复读取应复用同一视图");
+		assert.match(window!.render(100).join("\n"), /配置读取失败/);
+		await page().back();
+		await page().back();
+		assert.equal(window!.disposed, true);
+		assert.equal(await readFile(modelsPath, "utf8"), "{ invalid config", "退出不覆盖损坏配置");
 	} finally {
 		window?.dispose();
 		await rm(agentDir, { recursive: true, force: true });

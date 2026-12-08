@@ -640,6 +640,14 @@ export function upsertModelInDocument(
 		(m) => m.id === options.replacedModelId || m.id === draft.modelId.trim(),
 	);
 	const newModel = buildModelFromDraft(existing, draft, provider.compat);
+	const oldId = options.replacedModelId;
+	if (oldId && oldId !== newModel.id && provider.modelOverrides && Object.hasOwn(provider.modelOverrides, oldId)) {
+		if (Object.hasOwn(provider.modelOverrides, newModel.id)) {
+			throw new Error(t("模型覆盖配置已存在：{modelId}", { modelId: newModel.id }));
+		}
+		provider.modelOverrides[newModel.id] = provider.modelOverrides[oldId];
+		delete provider.modelOverrides[oldId];
+	}
 	provider.models = upsertModel(provider.models ?? [], newModel, options.replacedModelId);
 	return next;
 }

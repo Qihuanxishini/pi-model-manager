@@ -46,7 +46,7 @@ export interface StoredRequestHeaderProfile {
 
 export interface StoredModel {
 	id: string;
-	/** 仅保存相对 provider 默认值的显式模型级覆盖。 */
+	/** 保留显式模型级配置；即使当前值与 provider 相同，也不能丢失其独立来源。 */
 	api?: string;
 	baseUrl?: string;
 	/** 用户显式模型请求头，不含插件生成的内置身份头。 */

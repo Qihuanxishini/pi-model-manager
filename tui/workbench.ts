@@ -36,6 +36,7 @@ class WorkbenchController {
 	private ctx: ExtensionCommandContext;
 	private state: StateDocument;
 	private builtins: ReadonlySet<string>;
+	private listViewCache?: { state: StateDocument; key: string; view: WorkbenchView };
 
 	constructor(pi: ExtensionAPI, ctx: ExtensionCommandContext, state: StateDocument, builtins: ReadonlySet<string>) {
 		this.pi = pi; this.ctx = ctx; this.state = state; this.builtins = builtins;
@@ -114,7 +115,7 @@ class WorkbenchController {
 
 	private async discover(draft: ModelDraft): Promise<void> {
 		const controller = new AbortController();
-		const outcome = await this.window.wait(ui("正在拉取模型列表，最多 10 秒…", "Fetching models, up to 10 seconds…"), () => fetchModelIds({
+		const outcome = await this.window.wait(ui("正在拉取模型列表…", "Fetching models…"), () => fetchModelIds({
 			...draft,
 			customClientHeaders: draft.clientHeaderProfile === "custom" ? resolveProviderCustomHeaders(draft, this.state.requestHeaderProfiles) : {},
 		}, controller.signal), () => controller.abort());
@@ -231,7 +232,14 @@ class WorkbenchController {
 
 	private async back(): Promise<void> {
 		if (this.builtinHeader) { this.builtinHeader = undefined; this.window.focusContent(); }
-		else if (this.edit) await this.leave(() => this.window.focusContent());
+		else if (this.edit) {
+			this.edit = undefined;
+			this.window.focusContent();
+			try { await this.refreshState(); }
+			catch (error) {
+				this.window.notify(ui("已离开编辑页；配置读取失败，列表暂显示上次读取的内容：", "Left the editor; configuration reload failed, showing the last loaded list: ") + formatUnknownError(error), true);
+			}
+		}
 		else if (this.section !== "providers") { this.section = "providers"; this.window.focusContent(); }
 		else this.window.close();
 	}
@@ -357,7 +365,12 @@ class WorkbenchController {
 	}
 
 	view(): WorkbenchView {
-		return { page: this.builtinHeader ? this.builtinHeaderPage(this.builtinHeader) : this.edit ? this.editPage(this.edit) : this.section === "models" ? this.modelsPage() : this.section === "headers" ? this.headersPage() : this.providersPage() };
+		if (this.edit && !this.builtinHeader) return { page: this.editPage(this.edit) };
+		const key = JSON.stringify([this.section, this.providerId, this.builtinHeader, getUiLanguage()]);
+		if (this.listViewCache?.state === this.state && this.listViewCache.key === key) return this.listViewCache.view;
+		const view = { page: this.builtinHeader ? this.builtinHeaderPage(this.builtinHeader) : this.section === "models" ? this.modelsPage() : this.section === "headers" ? this.headersPage() : this.providersPage() };
+		this.listViewCache = { state: this.state, key, view };
+		return view;
 	}
 }
 

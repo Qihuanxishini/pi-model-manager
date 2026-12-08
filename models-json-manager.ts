@@ -190,6 +190,13 @@ export function renameModelInDoc(
 	if (models.some((model) => model.id === newModelId)) {
 		throw new Error(t("models.json 中已存在模型：{fullId}", { fullId: `${providerId}/${newModelId}` }));
 	}
+	if (provider.modelOverrides && Object.hasOwn(provider.modelOverrides, oldModelId)) {
+		if (Object.hasOwn(provider.modelOverrides, newModelId)) {
+			throw new Error(t("模型覆盖配置已存在：{modelId}", { modelId: newModelId }));
+		}
+		provider.modelOverrides[newModelId] = provider.modelOverrides[oldModelId];
+		delete provider.modelOverrides[oldModelId];
+	}
 	source.id = newModelId;
 	return next;
 }

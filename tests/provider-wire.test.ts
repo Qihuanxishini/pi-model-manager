@@ -117,6 +117,8 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 			const savedModels = JSON.parse(await readFile(modelsPath, "utf8"));
 			const savedMetadata = JSON.parse(await readFile(STATE_PATH, "utf8"));
 			savedModels.providers.claude.models[0].headers = { "Anthropic-Beta": "old-generated-beta" };
+			savedModels.providers.codex.models[0].thinkingLevelMap = { high: "medium", max: null };
+			savedModels.providers.codex.modelOverrides = { "gpt-5.2": { thinkingLevelMap: { high: "medium", max: null } } };
 			savedMetadata.version = 5;
 			savedMetadata.models[`claude/${claude.models[0]!.id}`] = { ...savedMetadata.models[`claude/${claude.models[0]!.id}`], generatedClientHeaders: { "anthropic-beta": "old-generated-beta" } };
 			savedMetadata.models["claude/edited-beta"] = { generatedClientHeaders: { "anthropic-beta": "old-generated-beta" } };
@@ -150,7 +152,13 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 			await resourceLoader.reload();
 			assert.deepEqual(resourceLoader.getExtensions().errors, []);
 			delete savedModels.providers.claude.models[0].headers;
-			assert.deepEqual(JSON.parse(await readFile(modelsPath, "utf8")), savedModels, "迁移只移除已认领的旧 beta，不改用户覆盖或其它模型字段");
+			for (const config of Object.values(savedModels.providers) as any[]) {
+				for (const model of config.models) model.thinkingLevelMap = {
+					minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
+				};
+			}
+			savedModels.providers.codex.modelOverrides["gpt-5.2"].thinkingLevelMap = { ...savedModels.providers.codex.models[0].thinkingLevelMap };
+			assert.deepEqual(JSON.parse(await readFile(modelsPath, "utf8")), savedModels, "迁移仅清理已认领的旧 beta 并同步完整档位，不改用户覆盖或其它模型字段");
 			const migrated = JSON.parse(await readFile(STATE_PATH, "utf8"));
 			assert.equal(migrated.models[`claude/${claude.models[0]!.id}`]?.generatedClientHeaders, undefined);
 			assert.equal(migrated.clientHeaderCaptures, undefined);
@@ -219,6 +227,13 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 					}
 				}
 				await session.setModel(runtime.getModel("codex", "gpt-5.2")!);
+				for (const level of ["high", "max"] as const) {
+					session.setThinkingLevel(level);
+					await session.prompt("Keep the selected reasoning effort");
+					assert.equal(session.getLastAssistantText(), "ok");
+					assert.equal(captured.at(-1)!.body.reasoning.effort, level, "磁盘旧限制不能重新覆盖所选档位");
+				}
+				session.setThinkingLevel("medium");
 				for (const mode of ["override", "delete"] as const) {
 					hookMode = mode;
 					const before = captured.length;

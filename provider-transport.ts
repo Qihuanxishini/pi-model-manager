@@ -17,8 +17,8 @@ const RESPONSES_TERMINAL_EVENTS = new Set([
 	"error",
 ]);
 
-function findSseFrameBoundary(buffer: Uint8Array): number {
-	for (let index = 0; index < buffer.length; index += 1) {
+function findSseFrameBoundary(buffer: Uint8Array, start: number): number {
+	for (let index = start; index < buffer.length; index += 1) {
 		if (buffer[index] === 10 && buffer[index + 1] === 10) return index + 2;
 		if (buffer[index] === 13 && buffer[index + 1] === 13) return index + 2;
 		if (buffer[index] === 13 && buffer[index + 1] === 10 && buffer[index + 2] === 13 && buffer[index + 3] === 10) return index + 4;
@@ -45,25 +45,21 @@ function isResponsesTerminalFrame(frame: Uint8Array): boolean {
 	}
 }
 
-function appendBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
-	const combined = new Uint8Array(left.length + right.length);
-	combined.set(left);
-	combined.set(right, left.length);
-	return combined;
-}
-
 function wrapResponsesTerminalStream(response: Response): Response {
 	if (!response.body || !response.ok) return response;
 	const reader = response.body.getReader();
-	let buffer = new Uint8Array();
+	let buffer = new Uint8Array(4096);
+	let start = 0;
+	let end = 0;
+	let scan = 0;
 	let terminal = false;
 	const body = new ReadableStream<Uint8Array>({
 		async pull(controller) {
 			while (!terminal) {
-				const boundary = findSseFrameBoundary(buffer);
+				const boundary = findSseFrameBoundary(buffer.subarray(0, end), scan);
 				if (boundary >= 0) {
-					const frame = buffer.slice(0, boundary);
-					buffer = buffer.slice(boundary);
+					const frame = buffer.slice(start, boundary);
+					start = scan = boundary;
 					terminal = isResponsesTerminalFrame(frame);
 					controller.enqueue(frame);
 					if (terminal) {
@@ -72,13 +68,27 @@ function wrapResponsesTerminalStream(response: Response): Response {
 					}
 					return;
 				}
+				// [喵喵喵]: 边界最长 4 字节，只重扫尾部；缓冲区按倍数扩容，避免长 frame 每个 chunk 都复制和重扫全量。
+				scan = Math.max(start, end - 3);
 				const next = await reader.read();
 				if (next.done) {
-					if (buffer.length > 0) controller.enqueue(buffer);
+					if (end > start) controller.enqueue(buffer.slice(start, end));
 					controller.close();
 					return;
 				}
-				buffer = appendBytes(buffer, next.value);
+				if (end + next.value.length > buffer.length) {
+					const remaining = end - start;
+					if (remaining + next.value.length > buffer.length) {
+						const grown = new Uint8Array(Math.max(buffer.length * 2, remaining + next.value.length));
+						grown.set(buffer.subarray(start, end));
+						buffer = grown;
+					} else buffer.copyWithin(0, start, end);
+					scan -= start;
+					end = remaining;
+					start = 0;
+				}
+				buffer.set(next.value, end);
+				end += next.value.length;
 			}
 		},
 		cancel(reason) {

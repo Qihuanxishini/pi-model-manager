@@ -14,6 +14,7 @@ test("真实 Pi：四协议发现保留端点和显式头，失败不猜地址�
 	let status = 200;
 	let holdResponse = false;
 	let oversized = false;
+	let errorBody: string | undefined;
 	let onRequest = () => {};
 	const server = createServer((req, res) => {
 		const headers = { ...req.headers };
@@ -29,7 +30,7 @@ test("真实 Pi：四协议发现保留端点和显式头，失败不猜地址�
 		}
 		if (holdResponse) return;
 		res.writeHead(status, { "content-type": "application/json" });
-		res.end(JSON.stringify(status === 200
+		res.end(errorBody ?? JSON.stringify(status === 200
 			? api === "google-generative-ai" ? { models: [{ name: "models/test-model" }] } : { data: [{ id: "test-model" }] }
 			: { error: "fixture error fake-gateway-key" }));
 	});
@@ -85,6 +86,14 @@ test("真实 Pi：四协议发现保留端点和显式头，失败不猜地址�
 				if (status === 404) assert.match(outcome.message, /手动/);
 			}
 		}
+		errorBody = "x".repeat(230) + params.apiKey + " fixture suffix";
+		const redacted = await fetchModelIds(params);
+		assert.equal(redacted.status, "failed");
+		if (redacted.status === "failed") {
+			assert.ok(!redacted.message.includes(params.apiKey.slice(0, 10)), "截断不能暴露密钥前缀");
+			assert.ok(redacted.message.includes("REDACTED"));
+		}
+		errorBody = undefined;
 		const beforeInvalid = captured.length;
 		for (const suffix of ["?tenant=a", "#fragment"]) {
 			assert.equal((await fetchModelIds({ ...params, baseUrl: params.baseUrl + suffix })).status, "failed");

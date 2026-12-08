@@ -4,6 +4,9 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import {
 	formatModelListHeader,
 	formatModelListRow,
+	formatProviderListRow,
+	formatHeaderProfileListRow,
+	plainTerminalText,
 	getModelColumnWidths,
 } from "../tui/ui-helpers.ts";
 import type { StoredModel, StoredProvider } from "../types.ts";
@@ -47,6 +50,19 @@ test("Model 表格在 60/80/100 列保留 ID、输入、Thinking 并逐步增加
 	assert.match(formatModelListHeader(provider, 80), /输出/);
 	assert.match(formatModelListHeader(provider, 93), /显示名/);
 	assert.match(formatModelListHeader(provider, 93), /Fast/);
+});
+
+test("外部配置的终端控制字符在着色与列宽计算之前移除", () => {
+	const unsafe = "name\x1b[2J\x1b]52;c;payload\x07\u009b31m\u202e";
+	const unsafeModel = { ...model, id: unsafe, name: unsafe };
+	const unsafeProvider = { ...provider, name: unsafe, models: [unsafeModel] };
+	const theme = { fg: (_key: string, text: string) => text } as any;
+	for (const text of [
+		plainTerminalText(unsafe),
+		formatModelListRow(unsafeProvider, unsafeModel, 200),
+		formatProviderListRow(unsafe, unsafeProvider, 200, theme),
+		formatHeaderProfileListRow(unsafe, { name: unsafe, headers: {} }, 0, 200),
+	]) assert.doesNotMatch(text, /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u);
 });
 
 test("列宽按当前数据收敛，且表头与数据行使用同一列定义", () => {

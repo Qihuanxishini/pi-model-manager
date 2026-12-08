@@ -111,6 +111,40 @@ test("只读迁移检查期间出现事务时，回到锁内恢复并按最新�
 	assert.equal(await pathExists(transactionPath), false);
 });
 
+test("存量受管理档位在注册前持久化修正且再次启动不重写", async () => {
+	const model = { id: "m", reasoning: true, thinkingLevelMap: { high: "medium", max: null } };
+	const managed = { api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true },
+		models: [model], modelOverrides: { m: { thinkingLevelMap: { xhigh: null }, maxTokens: 1000 } } };
+	const external = { ...managed, piModelManager: undefined };
+	await writeFile(MODELS_JSON_PATH, jsonSource({ providers: { managed, external } }));
+	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: ["managed"], providers: {}, models: {}, requestHeaderProfiles: {} }));
+	assert.equal(await migrateManagedConfiguration(), true);
+	const first = await readFile(MODELS_JSON_PATH, "utf8");
+	const saved = JSON.parse(first);
+	const expected = { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
+	assert.deepEqual(saved.providers.managed.models[0].thinkingLevelMap, expected);
+	assert.deepEqual(saved.providers.managed.modelOverrides.m, { thinkingLevelMap: expected, maxTokens: 1000 });
+	assert.deepEqual(saved.providers.external, JSON.parse(JSON.stringify(external)));
+	assert.equal(await migrateManagedConfiguration(), false);
+	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), first);
+});
+
+test("保存仅刷新本地目录，返回错误与取消不能伪装为完全成功", async () => {
+	const ctx = { modelRegistry: {
+		refresh: async (options: unknown) => {
+			assert.deepEqual(options, { allowNetwork: false });
+			return { aborted: true, errors: new Map([["fixture", new Error("refresh fixture error")]]) };
+		},
+		getError: () => "config fixture error",
+	} } as any;
+	const result = await persistManagedConfiguration(ctx, (document) => ({ document, changedProviderIds: [], removedProviderIds: [] }));
+	assert.equal(result.warnings.length, 1);
+	assert.match(result.warnings[0]!, /refresh fixture error/);
+	assert.match(result.warnings[0]!, /config fixture error/);
+	assert.match(result.warnings[0]!, /刷新已取消/);
+	assert.equal(await pathExists(transactionPath), false);
+});
+
 test("未完成双文件事务会补齐旧版本一端并删除意图文件", async () => {
 	const oldModels = jsonSource({ providers: { managed: { models: [{ id: "old" }] } } });
 	const targetModels = jsonSource({ providers: { managed: { models: [{ id: "new" }] } } });

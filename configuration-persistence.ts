@@ -26,6 +26,7 @@ import {
 	buildModelsDocumentWithoutModel,
 	buildSynchronizedModelsDocument,
 	migrateManagedBaseUrls,
+	normalizeManagedThinkingMaps,
 } from "./models-json-sync.ts";
 import { invalidateStateCache } from "./state-cache.ts";
 import {
@@ -279,7 +280,7 @@ async function persistConfigurationInsideLock(
 			throw new Error(t("models.json 中已存在接入：{providerId}", { providerId }));
 		}
 	}
-	const nextModels = mutateModels(migratedSource, change);
+	const nextModels = normalizeManagedThinkingMaps(mutateModels(migratedSource, change), change.document);
 	const modelsTarget = nextModels === modelsSnapshot.document && modelsSnapshot.source !== undefined
 		? modelsSnapshot.source
 		: stringifyJson(nextModels);
@@ -300,15 +301,19 @@ function needsConfigurationMigration(snapshot: MetadataStateSnapshot): boolean {
 			&& metadata.providers[fullId.slice(0, fullId.indexOf("/"))]?.clientHeaderProfile !== "custom");
 }
 
-/** 在 catalog 注册前一次性升级地址语义，并移除有来源记录的内置头副本。 */
+/** 在 catalog 注册前升级地址、清理旧内置头，并使原生目录使用完整同名档位。 */
 export async function migrateManagedConfiguration(): Promise<boolean> {
 	const snapshot = await tryReadStateSnapshot();
-	if (snapshot && !needsConfigurationMigration(snapshot.metadata)) return false;
+	if (snapshot && !needsConfigurationMigration(snapshot.metadata)) {
+		const state = await buildStateDocumentFromSources(snapshot.models.document, snapshot.metadata);
+		if (normalizeManagedThinkingMaps(snapshot.models.document, state) === snapshot.models.document) return false;
+	}
 	return withConfigurationLock(async () => {
 		await recoverPendingConfigurationTransactionInsideLock();
 		// [喵喵喵]: 锁外快照只用于免写判断；等待锁期间配置可能已被其它会话迁移，写入前须重新判定。
-		const metadata = await readMetadataStateSnapshot();
-		if (!needsConfigurationMigration(metadata)) return false;
+		const [models, metadata] = await Promise.all([readModelsJsonSnapshot(), readMetadataStateSnapshot()]);
+		const state = await buildStateDocumentFromSources(models.document, metadata);
+		if (!needsConfigurationMigration(metadata) && normalizeManagedThinkingMaps(models.document, state) === models.document) return false;
 		await persistConfigurationInsideLock(
 			(document) => ({ document, changedProviderIds: [], removedProviderIds: [] }),
 			(source) => source,
@@ -331,7 +336,12 @@ async function refreshRegistryAfterPersistence(
 	}
 	const warnings: string[] = [];
 	try {
-		await ctx.modelRegistry.refresh();
+		const result = await ctx.modelRegistry.refresh({ allowNetwork: false });
+		const errors = [...(result?.errors?.values() ?? [])].map(formatUnknownError);
+		const loadError = ctx.modelRegistry.getError?.();
+		if (loadError) errors.push(loadError);
+		if (result?.aborted) errors.push(t("模型目录刷新已取消"));
+		if (errors.length) throw new Error([...new Set(errors)].join("; "));
 	} catch (error) {
 		warnings.push(t("models.json/state.json 已写入，但当前会话 registry 重载失败：{error}。可执行 /reload 重试。", { error: formatUnknownError(error) }));
 	}
