@@ -63,29 +63,8 @@ class WorkbenchController {
 		if (this.section === "models" && !this.state.providers[this.providerId]) this.section = "providers";
 	}
 
-	private async confirmDiscard(): Promise<boolean> {
-		if (!this.edit || (!this.dirty() && !this.window.hasPendingInput())) return true;
-		const result = await this.window.choose(
-			ui("存在未保存的修改", "Unsaved changes"),
-			[
-				{ id: "stay", label: ui("继续编辑", "Keep editing") },
-				{ id: "save", label: ui("保存并离开", "Save and leave") },
-				{ id: "discard", label: ui("放弃修改", "Discard changes"), tone: "danger" },
-			],
-			"stay",
-			{ message: ui("离开编辑页会丢失尚未保存的内容。", "Leaving the editor will discard unsaved changes."), tone: "warning" },
-		);
-		if (!result || result.id === "stay" || this.window.disposed) return false;
-		if (result.id === "save") {
-			await this.save();
-			return !this.dirty();
-		}
-		return true;
-	}
-
 	private async leave(action: () => void | Promise<void>): Promise<void> {
 		if (this.window.disposed) return;
-		if (!await this.confirmDiscard()) return;
 		await this.refreshState();
 		this.edit = undefined;
 		await action();
@@ -285,7 +264,6 @@ class WorkbenchController {
 	private async back(): Promise<void> {
 		if (this.builtinHeader) { this.builtinHeader = undefined; this.window.focusContent(); }
 		else if (this.edit) {
-			if (!await this.confirmDiscard()) return;
 			this.edit = undefined;
 			this.window.focusContent();
 			try { await this.refreshState(); }

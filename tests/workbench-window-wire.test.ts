@@ -111,6 +111,15 @@ test("工作台组件：删除确认框具备警示边框、最小展示高度�
 		window.handleInput("\x1b");
 		assert.equal(await confirmed, false);
 
+		// 普通选择弹窗（如上游模型列表）保持与整体一致的 borderMuted 外边框，不使用高亮外框。
+		styledTokens.length = 0;
+		const picker = window.choose("上游模型列表", [{ id: "gpt-5", label: "gpt-5" }], undefined, { searchable: true });
+		window.render(70);
+		assert.ok(styledTokens.includes("borderMuted"));
+		assert.ok(!styledTokens.includes("borderAccent"));
+		window.handleInput("\x1b");
+		assert.equal(await picker, undefined);
+
 		// 触发单行校验失败，继续输入后应立即清除旧红字。
 		window.handleInput("\r");
 		window.handleInput("\x15");
@@ -252,18 +261,9 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		assert.equal(models[0]!.id, "renamed-model");
 		assert.equal(models[0]!.name, "Edited model");
 
-		// 有未保存修改时返回应先弹出确认框，默认继续编辑保留草稿。
+		// 有未保存修改时返回直接默认丢弃，不弹二次确认框。
 		page().rows.find((row) => row.id === "modelName")!.edit!.apply("Unsaved draft");
 		assert.equal(page().dirty, true);
-		const staying = page().back();
-		assert.match(window!.render(100).join("\n"), /⚠ 存在未保存的修改/);
-		window!.handleInput("\r");
-		await staying;
-		assert.equal(page().id, "edit-model:saved-provider:renamed-model");
-		assert.equal(page().rows.find((row) => row.id === "modelName")!.value, "Unsaved draft");
-		page().rows.find((row) => row.id === "modelName")!.edit!.apply("Edited model");
-		assert.equal(page().dirty, false);
-
 		await writeFile(modelsPath, "{ invalid config");
 		window!.handleInput("\x1b");
 		for (let attempt = 0; attempt < 100 && (window as any).running; attempt++) {

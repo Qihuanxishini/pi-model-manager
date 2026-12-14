@@ -469,7 +469,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		}
 		if (this.busy) return this.busy.abort ? [["Esc", ui("取消", "Cancel")]] : [];
 		if (this.searching) return [["↑↓", ui("选择", "Select")], ["Enter", ui("进入", "Open")], ["Tab", ui("回列表", "List")], ["Esc", ui("清空搜索", "Clear search")]];
-		const backLabel = list.state.query ? ui("清空搜索", "Clear search") : ui("返回", "Back");
+		const backLabel = list.state.query ? ui("清空搜索", "Clear search") : view.page.dirty ? ui("放弃并返回", "Discard & back") : ui("返回", "Back");
 		return [["↑↓", ui("选择", "Select")], ["Enter", view.page.enterLabel ?? ui("编辑", "Edit")], ...(list.selected?.adjust ? [["←→", ui("切换", "Adjust")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ...[...(list.selected?.actions ?? []), ...view.page.actions].map((action): [string, string] => [action.key.toUpperCase(), action.label]), ...(view.page.searchable ? [["/", ui("搜索", "Search")] as [string, string]] : []), ["Esc", backLabel], ["?", ui("详情", "Details")]];
 	}
 
@@ -484,7 +484,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		const title = `${titlePrefix}${plain(this.picker?.title ?? `${ui("模型管理", "Model manager")} / ${view.page.title}${this.editing?.multiline ? ` / ${this.editing.row.label}` : ""}`)}`;
 		const dirty = !this.picker && (view.page.dirty || this.hasPendingInput()) ? this.theme.fg("warning", ui("  ● 未保存", "  ● Unsaved")) : "";
 		const heading = native.truncateToWidth(` ${title}`, Math.max(1, width - 3 - native.visibleWidth(dirty))) + dirty + " ";
-		const borderColor = pickerTone === "danger" ? "error" : pickerTone === "warning" ? "warning" : this.picker ? "borderAccent" : "borderMuted";
+		const borderColor = pickerTone === "danger" ? "error" : pickerTone === "warning" ? "warning" : "borderMuted";
 		const titleColor = pickerTone === "danger" ? "error" : pickerTone === "warning" ? "warning" : "accent";
 		const border = (text: string) => this.theme.fg(borderColor, text);
 		const lines = [border("╭") + this.theme.bold(this.theme.fg(titleColor, heading)) + border("─".repeat(Math.max(0, width - 2 - native.visibleWidth(heading)))) + border("╮")];
