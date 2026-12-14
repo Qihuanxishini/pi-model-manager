@@ -13,6 +13,117 @@ const realRuntime = process.env.PI_MODEL_MANAGER_REAL_RUNTIME === "1";
 const tui = { terminal: { rows: 18 }, requestRender() {} } as unknown as TUI;
 const theme = { fg: (_key: string, text: string) => text, bg: (_key: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
 
+test("工作台组件：可搜索选择器打开后直接输入搜索，并支持最佳匹配定位与 Esc 清空/返回", { skip: !realRuntime }, async () => {
+	const { sortModelIdsForSearch } = await import("../tui/model-search.ts");
+	const view: WorkbenchView = { page: { id: "models", title: "模型", rows: [], actions: [], back() {} } };
+	const window = new ModelManagerWindow(tui, theme, () => view, () => {});
+	window.focused = true;
+	try {
+		const options = [
+			{ id: "anthropic/claude-sonnet-4", label: "anthropic/claude-sonnet-4" },
+			{ id: "claude-sonnet-4", label: "claude-sonnet-4" },
+			{ id: "gpt-5", label: "gpt-5" },
+		];
+		const first = window.choose("上游模型列表", options, "anthropic/claude-sonnet-4", {
+			searchable: true,
+			rank: sortModelIdsForSearch,
+			allowSave: true,
+		});
+		const initialFrame = window.render(80).join("\n");
+		assert.ok(initialFrame.includes("\x1b_pi:c\x07"), "打开可搜索选择器时硬件光标应直接位于搜索输入框");
+		assert.match(initialFrame.replace(/\x1b_[^\x07]*\x07/g, ""), /\/ 输入关键词搜索…/);
+		assert.match(initialFrame, /Esc 返回/);
+		assert.doesNotMatch(initialFrame, /\/ 搜索/);
+
+		// 无需先按 / 或 Tab，直接输入即过滤并把选中项对齐到排名第 1 的最佳匹配。
+		for (const ch of "claude-sonnet") window.handleInput(ch);
+		assert.match(window.render(80).join("\n"), /Esc 清空搜索/);
+		window.handleInput("\r");
+		assert.deepEqual(await first, { id: "claude-sonnet-4", save: false });
+
+		// 有搜索词时 Esc 清空且保持直接输入态；空搜索词时 Esc 直接关闭返回 undefined。
+		const second = window.choose("上游模型列表", options, undefined, {
+			searchable: true,
+			rank: sortModelIdsForSearch,
+			allowSave: true,
+		});
+		window.handleInput("g");
+		window.handleInput("p");
+		window.handleInput("\x1b");
+		assert.match(window.render(80).join("\n"), /Esc 返回/);
+		// 清空后仍可直接输入新关键词并用 Ctrl+S 确认保存。
+		for (const ch of "gpt-5") window.handleInput(ch);
+		window.handleInput("\x13");
+		assert.deepEqual(await second, { id: "gpt-5", save: true });
+
+		const third = window.choose("上游模型列表", [
+			{ id: "gpt-5", label: "gpt-5", badge: "已添加", tone: "muted" },
+			{ id: "gpt-5-mini", label: "gpt-5-mini" },
+		], "gpt-5-mini", { searchable: true, allowRefresh: true });
+		const refreshFrame = window.render(80).join("\n");
+		assert.match(refreshFrame, /已添加/);
+		assert.match(refreshFrame, /Ctrl\+R 刷新/);
+		window.handleInput("\x12");
+		assert.deepEqual(await third, { id: "", save: false, refresh: true });
+
+		const fourth = window.choose("上游模型列表", options, undefined, { searchable: true });
+		window.handleInput("\x1b");
+		assert.equal(await fourth, undefined);
+	} finally { window.dispose(); }
+});
+
+test("工作台组件：删除确认框具备警示边框、最小展示高度且单行校验错误在继续输入后清除", { skip: !realRuntime }, async () => {
+	const styledTokens: string[] = [];
+	const recordingTheme = {
+		fg: (key: string, text: string) => { styledTokens.push(key); return text; },
+		bg: (_key: string, text: string) => text,
+		bold: (text: string) => text,
+	} as unknown as Theme;
+	let applied = "";
+	const view: WorkbenchView = {
+		page: {
+			id: "edit",
+			title: "接入",
+			rows: [{
+				id: "baseUrl",
+				label: "Base URL",
+				value: "https://example.com",
+				edit: {
+					value: "https://example.com",
+					apply(value) {
+						if (!value.startsWith("https://")) throw new Error("必须以 https:// 开头");
+						applied = value;
+					},
+				},
+			}],
+			actions: [],
+			back() {},
+		},
+	};
+	const window = new ModelManagerWindow(tui, recordingTheme, () => view, () => {});
+	window.focused = true;
+	try {
+		const confirmed = window.confirm("删除模型 demo/gpt-5", "只删除该模型，接入及连接配置保留。");
+		const lines = window.render(70);
+		assert.ok(lines.length >= 10, `删除确认框高度应有充足留白，实际为 ${lines.length} 行`);
+		assert.match(lines[0]!, /⚠ 删除模型 demo\/gpt-5/);
+		assert.ok(styledTokens.includes("error"), "删除确认框应使用 error 警示色调");
+		window.handleInput("\x1b");
+		assert.equal(await confirmed, false);
+
+		// 触发单行校验失败，继续输入后应立即清除旧红字。
+		window.handleInput("\r");
+		window.handleInput("\x15");
+		window.handleInput("bad");
+		window.handleInput("\r");
+		assert.match(window.render(80).join("\n"), /必须以 https:\/\/ 开头/);
+		window.handleInput("x");
+		assert.doesNotMatch(window.render(80).join("\n"), /必须以 https:\/\/ 开头/);
+		window.handleInput("\x1b");
+		assert.equal(applied, "");
+	} finally { window.dispose(); }
+});
+
 test("工作台组件：窄窗口删除确认正文保留完整对象标识，默认取消", { skip: !realRuntime }, async () => {
 	const fullId = `provider/${"model-segment-".repeat(8)}target`;
 	const view: WorkbenchView = { page: { id: "models", title: "模型", rows: [], actions: [], back() {} } };
@@ -140,6 +251,19 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		assert.equal(models.length, 1);
 		assert.equal(models[0]!.id, "renamed-model");
 		assert.equal(models[0]!.name, "Edited model");
+
+		// 有未保存修改时返回应先弹出确认框，默认继续编辑保留草稿。
+		page().rows.find((row) => row.id === "modelName")!.edit!.apply("Unsaved draft");
+		assert.equal(page().dirty, true);
+		const staying = page().back();
+		assert.match(window!.render(100).join("\n"), /⚠ 存在未保存的修改/);
+		window!.handleInput("\r");
+		await staying;
+		assert.equal(page().id, "edit-model:saved-provider:renamed-model");
+		assert.equal(page().rows.find((row) => row.id === "modelName")!.value, "Unsaved draft");
+		page().rows.find((row) => row.id === "modelName")!.edit!.apply("Edited model");
+		assert.equal(page().dirty, false);
+
 		await writeFile(modelsPath, "{ invalid config");
 		window!.handleInput("\x1b");
 		for (let attempt = 0; attempt < 100 && (window as any).running; attempt++) {

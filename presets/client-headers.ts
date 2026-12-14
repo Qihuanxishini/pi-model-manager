@@ -9,6 +9,8 @@ import { t } from "../i18n.ts";
 import type { ApiKind, ClientHeaderProfileId, StoredRequestHeaderProfile } from "../types.ts";
 import { ANTIGRAVITY_CLI_CLIENT_HEADERS, CLAUDE_CODE_CLIENT_HEADERS, CODEX_CLI_CLIENT_HEADERS } from "./builtin-client-headers.ts";
 
+export const RESERVED_REQUEST_HEADER_PROFILE_IDS = new Set(["claude-code", "codex-cli", "antigravity-cli", "claude-code-live", "codex-cli-live"]);
+
 export function getClientHeaderProfileLabel(profile: ClientHeaderProfileId): string {
 	if (profile === "recommended") return t("自动推荐");
 	if (profile === "disabled") return t("不添加");

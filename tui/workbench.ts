@@ -7,6 +7,7 @@ import { deleteModelConfiguration, deleteProviderConfiguration, saveModelConfigu
 import { deleteRequestHeaderProfileConfiguration, saveRequestHeaderProfileConfiguration } from "../header-profile-mutations.ts";
 import { ANTIGRAVITY_CLI_CLIENT_HEADERS, CODEX_CLI_CLIENT_HEADERS, CLAUDE_CODE_CLIENT_HEADERS } from "../presets/builtin-client-headers.ts";
 import { getClientHeaderProfileLabel, resolveClientHeaderProfile, resolveProviderCustomHeaders } from "../presets/client-headers.ts";
+import { redactUrlForDisplay } from "../sensitive-redaction.ts";
 import { findRequestHeaderProfileProviders, createModelDraftForStoredProvider, createModelDraftFromStoredModel, createProviderDraft, createProviderDraftFromStored, createRequestHeaderProfileDraft, createRequestHeaderProfileDraftFromStored, getProviderChangeWarnings, getProviderDisplayName, getAuthStatusText, validateProviderDraft, validateModelDraft, validateRequestHeaderProfileDraft } from "../state-document.ts";
 import { readState } from "../state-store.ts";
 import type { BuiltInClientHeaderProfileId, ConfigurationChangeResult, StateDocument, ProviderDraft, ModelDraft, RequestHeaderProfileDraft } from "../types.ts";
@@ -37,6 +38,7 @@ class WorkbenchController {
 	private state: StateDocument;
 	private builtins: ReadonlySet<string>;
 	private listViewCache?: { state: StateDocument; key: string; view: WorkbenchView };
+	private discoveredModels = new Map<string, { signature: string; modelIds: string[] }>();
 
 	constructor(pi: ExtensionAPI, ctx: ExtensionCommandContext, state: StateDocument, builtins: ReadonlySet<string>) {
 		this.pi = pi; this.ctx = ctx; this.state = state; this.builtins = builtins;
@@ -61,8 +63,29 @@ class WorkbenchController {
 		if (this.section === "models" && !this.state.providers[this.providerId]) this.section = "providers";
 	}
 
+	private async confirmDiscard(): Promise<boolean> {
+		if (!this.edit || (!this.dirty() && !this.window.hasPendingInput())) return true;
+		const result = await this.window.choose(
+			ui("存在未保存的修改", "Unsaved changes"),
+			[
+				{ id: "stay", label: ui("继续编辑", "Keep editing") },
+				{ id: "save", label: ui("保存并离开", "Save and leave") },
+				{ id: "discard", label: ui("放弃修改", "Discard changes"), tone: "danger" },
+			],
+			"stay",
+			{ message: ui("离开编辑页会丢失尚未保存的内容。", "Leaving the editor will discard unsaved changes."), tone: "warning" },
+		);
+		if (!result || result.id === "stay" || this.window.disposed) return false;
+		if (result.id === "save") {
+			await this.save();
+			return !this.dirty();
+		}
+		return true;
+	}
+
 	private async leave(action: () => void | Promise<void>): Promise<void> {
 		if (this.window.disposed) return;
+		if (!await this.confirmDiscard()) return;
 		await this.refreshState();
 		this.edit = undefined;
 		await action();
@@ -113,19 +136,48 @@ class WorkbenchController {
 		if (!profile) this.window.editRow(this.view().page.rows.find((row) => row.id === "profileName"));
 	}
 
-	private async discover(draft: ModelDraft): Promise<void> {
-		const controller = new AbortController();
-		const outcome = await this.window.wait(ui("正在拉取模型列表…", "Fetching models…"), () => fetchModelIds({
-			...draft,
-			customClientHeaders: draft.clientHeaderProfile === "custom" ? resolveProviderCustomHeaders(draft, this.state.requestHeaderProfiles) : {},
-		}, controller.signal), () => controller.abort());
-		if (this.window.disposed || outcome.status === "cancelled") return;
-		if (outcome.status === "failed") { this.window.notify(t("拉取失败：{error}", { error: outcome.message }), true); return; }
-		if (!outcome.modelIds.length) { this.window.notify(t("上游返回空列表")); return; }
-		const result = await this.window.choose(t("上游模型列表"), outcome.modelIds.map((id) => ({ id, label: id })), draft.modelId, { searchable: true, rank: sortModelIdsForSearch, allowSave: true });
-		if (!result || this.window.disposed) return;
-		draft.modelId = result.id.trim();
-		if (result.save) await this.save();
+	private async discover(draft: ModelDraft, forceRefresh = false): Promise<void> {
+		const customClientHeaders = draft.clientHeaderProfile === "custom"
+			? resolveProviderCustomHeaders(draft, this.state.requestHeaderProfiles)
+			: {};
+		const signature = JSON.stringify([
+			draft.api, draft.baseUrl, draft.apiKey, draft.authHeader, draft.headers ?? null,
+			draft.clientHeaderProfile, draft.requestHeaderProfileId ?? "", customClientHeaders,
+			draft.httpProxyEnabled, draft.httpProxyUrl,
+		]);
+		let refresh = forceRefresh;
+		while (!this.window.disposed) {
+			const cached = !refresh ? this.discoveredModels.get(draft.providerId) : undefined;
+			let modelIds = cached?.signature === signature ? cached.modelIds : undefined;
+			if (!modelIds) {
+				const controller = new AbortController();
+				const outcome = await this.window.wait(ui("正在拉取模型列表…", "Fetching models…"), () => fetchModelIds({
+					...draft,
+					customClientHeaders,
+				}, controller.signal), () => controller.abort());
+				if (this.window.disposed || outcome.status === "cancelled") return;
+				if (outcome.status === "failed") { this.window.notify(t("拉取失败：{error}", { error: outcome.message }), true); return; }
+				if (!outcome.modelIds.length) { this.window.notify(t("上游返回空列表")); return; }
+				modelIds = outcome.modelIds;
+				this.discoveredModels.set(draft.providerId, { signature, modelIds });
+			}
+			const existingIds = new Set((this.state.providers[draft.providerId]?.models ?? []).map((model) => model.id));
+			const options = modelIds.map((id) => existingIds.has(id)
+				? { id, label: id, badge: ui("已添加", "Added"), tone: "muted" as const }
+				: { id, label: id });
+			const initial = draft.modelId || modelIds.find((id) => !existingIds.has(id)) || modelIds[0];
+			const result = await this.window.choose(t("上游模型列表"), options, initial, {
+				searchable: true,
+				rank: sortModelIdsForSearch,
+				allowSave: true,
+				allowRefresh: true,
+			});
+			if (!result || this.window.disposed) return;
+			if (result.refresh) { refresh = true; continue; }
+			draft.modelId = result.id.trim();
+			if (result.save) await this.save();
+			return;
+		}
 	}
 
 	private copyBuiltinHeader(id: BuiltInClientHeaderProfileId): void {
@@ -233,6 +285,7 @@ class WorkbenchController {
 	private async back(): Promise<void> {
 		if (this.builtinHeader) { this.builtinHeader = undefined; this.window.focusContent(); }
 		else if (this.edit) {
+			if (!await this.confirmDiscard()) return;
 			this.edit = undefined;
 			this.window.focusContent();
 			try { await this.refreshState(); }
@@ -268,7 +321,7 @@ class WorkbenchController {
 			if (edit.originalId) page.actions = [{ key: "a", label: t("添加模型"), run: () => this.openModel() }];
 		} else if (edit.kind === "model") {
 			page.title = `${this.providerId} / ${edit.draft.modelId || t("添加模型")}`;
-			page.rows = modelFields(edit.draft, () => this.discover(edit.draft));
+			page.rows = modelFields(edit.draft, () => this.discover(edit.draft, true));
 			page.summary = !edit.draft.providerManaged && edit.draft.api === "openai-responses" ? t("Fast mode 需要先接管该接入；请先保存接入配置。") : `${formatApiShort(edit.draft.api)} · ${ui("保存不切换当前模型", "Saving keeps the current model")}`;
 		} else {
 			page.title = `${t("请求头管理")} / ${edit.draft.profileName || t("自定义请求头")}`;
@@ -295,7 +348,7 @@ class WorkbenchController {
 		page.tableHeader = formatProviderListHeader;
 		page.rows = ids.map((id) => {
 			const provider = this.state.providers[id]!;
-			return { id, label: id, searchText: `${id} ${provider.name ?? ""} ${formatApiShort(provider.api)}`,
+			return { id, label: id, searchText: `${id} ${provider.name ?? ""} ${formatApiShort(provider.api)} ${redactUrlForDisplay(provider.baseUrl)}`,
 				format: (width, theme) => formatProviderListRow(id, provider, width, theme),
 				description: `${formatProviderEndpointLine(provider)}\n${id} · ${getProviderDisplayName(id, provider)} · ${formatProviderSummaryLine(provider, this.state.requestHeaderProfiles)}\n${t("认证")}: ${getAuthStatusText(provider.apiKey)}`, activate: () => this.enterProvider(id) };
 		});

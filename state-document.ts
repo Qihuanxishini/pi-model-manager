@@ -17,6 +17,7 @@ import {
 	isCommandConfigValue,
 } from "./config-value-reference.ts";
 import { joinLocalizedList, t } from "./i18n.ts";
+import { RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts";
 import { findPresetForApi } from "./presets/providers.ts";
 import { normalizeThinkingLevelMap } from "./presets/thinking.ts";
 import { isSensitiveHeaderName } from "./sensitive-redaction.ts";
@@ -40,7 +41,6 @@ import { DEFAULT_PROVIDER_HTTP_PROXY_URL, ZERO_COST } from "./types.ts";
 const API_KINDS: ApiKind[] = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
 const ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const MAX_PROVIDER_ID_LENGTH = 48;
-const RESERVED_REQUEST_HEADER_PROFILE_IDS = new Set(["claude-code", "codex-cli", "claude-code-live", "codex-cli-live"]);
 
 function isApiKind(value: unknown): value is ApiKind {
 	return typeof value === "string" && API_KINDS.includes(value as ApiKind);

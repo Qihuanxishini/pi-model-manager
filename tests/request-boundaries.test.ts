@@ -73,3 +73,17 @@ test("无法安全提取的首条系统内容保留原 payload", async () => {
 	const payload = { model: "responses", service_tier: "auto", input: [{ role: "developer", content: [{ type: "input_image", image_url: "local-fixture" }] }] };
 	assert.equal(await createRequestPipeline().transform(payload, context("responses", "openai-responses")), undefined);
 });
+
+test("transformHeaders 遇到配置读取失败时降级保留原始头并节流提示", async () => {
+	await mkdir(STATE_DIR, { recursive: true });
+	await writeFile(STATE_PATH, "{broken-json");
+	invalidateStateCache();
+	const notifications: string[] = [];
+	const pipeline = createRequestPipeline();
+	const headers: Record<string, string | null> = { "x-custom": "keep" };
+	const ctx = { model: { provider: "gateway", id: "claude", api: "anthropic-messages" }, hasUI: true, ui: { notify(msg: string) { notifications.push(msg); } } } as any;
+	await pipeline.transformHeaders(headers, ctx);
+	await pipeline.transformHeaders(headers, ctx);
+	assert.deepEqual(headers, { "x-custom": "keep" });
+	assert.equal(notifications.length, 1);
+});

@@ -14,6 +14,7 @@ const ENGLISH_MESSAGES = {
 	"无法构建接入：{providerId}": "Failed to construct provider: {providerId}",
 	"接入已移除或不再由插件管理：{providerId}": "Provider was removed or is no longer managed by the plugin: {providerId}",
 	"请求配置读取失败，本次使用原始 payload": "Failed to read request configuration; using the original payload",
+	"请求配置读取失败，本次跳过内置请求头补充": "Failed to read request configuration; skipping built-in request headers",
 	"认证失败，请检查 API key 和认证头": "Authentication failed; check the API key and authentication headers",
 	"模型列表接口不存在，可继续手动添加模型": "The model list endpoint is unavailable; models can still be added manually",
 	"模型列表请求被限流，请稍后重试": "The model list request was rate-limited; try again later",

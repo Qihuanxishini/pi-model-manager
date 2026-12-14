@@ -10,7 +10,7 @@ import { cloneJson, isObjectRecord, stringifyJson, stripJsonNoise } from "./comm
 import { readStableTextFileSnapshot, type FileSignature } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
 import { getGeneratedCustomHeaders } from "./model-request-headers.ts";
-import { mergeModelRequestHeaders } from "./presets/client-headers.ts";
+import { mergeModelRequestHeaders, RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts";
 import type { ModelsJsonDocument } from "./models-json-manager.ts";
 import { fromNativeBaseUrl, toNativeBaseUrl } from "./runtime-base-url.ts";
 import type {
@@ -34,7 +34,6 @@ export const CONFIGURATION_TRANSACTION_PATH = join(STATE_DIR, "config-transactio
 
 const API_KINDS = new Set<ApiKind>(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]);
 const CLIENT_HEADER_PROFILE_IDS = new Set<ClientHeaderProfileId>(["recommended", "disabled", "claude-code", "codex-cli", "antigravity-cli", "custom"]);
-const RESERVED_REQUEST_HEADER_PROFILE_IDS = new Set(["claude-code", "codex-cli", "claude-code-live", "codex-cli-live"]);
 const INPUT_KINDS = new Set<ModelInputKind>(["text", "image"]);
 const THINKING_LEVELS = new Set(Object.freeze(["off", "minimal", "low", "medium", "high", "xhigh", "max"]));
 const OPENAI_SERVICE_TIERS = new Set<OpenAIServiceTier>(["priority", "ultrafast"]);

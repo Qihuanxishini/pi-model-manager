@@ -195,3 +195,12 @@ test("开启推理且选择 legacy 时保留既有显式 false 覆盖", async ()
 	const updatedModel = nextDoc.providers.test!.models[0]!;
 	assert.equal(updatedModel.compat?.forceAdaptiveThinking, false, "legacy 协议的显式 false 覆盖应在往返中保留");
 });
+
+test("validateRequestHeaderProfileDraft 拒绝包括 antigravity-cli 在内的内置保留名", async () => {
+	const { validateRequestHeaderProfileDraft } = await import("../state-document.ts");
+	const errors = validateRequestHeaderProfileDraft(
+		{ profileId: "antigravity-cli", profileName: "Antigravity", headers: { "x-test": "1" } },
+		{ version: 6, managedProviderIds: [], providers: {}, requestHeaderProfiles: {} } as any,
+	);
+	assert.ok(errors.some((message) => message.includes("antigravity-cli")));
+});

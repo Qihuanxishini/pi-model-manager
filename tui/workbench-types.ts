@@ -5,15 +5,21 @@ export function ui(zh: string, en: string): string {
 	return getUiLanguage() === "en" ? en : zh;
 }
 
+export type ChoiceTone = "danger" | "muted";
+export type PickerTone = "default" | "warning" | "danger";
+
 export interface Choice {
 	id: string;
 	label: string;
+	badge?: string;
+	tone?: ChoiceTone;
 	description?: string;
 }
 
 export interface ChoiceResult {
 	id: string;
 	save: boolean;
+	refresh?: boolean;
 }
 
 export interface WorkbenchRow {

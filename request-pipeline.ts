@@ -84,7 +84,16 @@ export function createRequestPipeline(): RequestPipeline {
 		},
 		async transformHeaders(headers, ctx) {
 			if (!ctx.model) return;
-			const state = await readCachedState();
+			let state: StateDocument;
+			try {
+				state = await readCachedState();
+			} catch (error) {
+				if (ctx.hasUI && !notifiedTransformErrors.has("headers-state")) {
+					notifiedTransformErrors.add("headers-state");
+					ctx.ui.notify(`[pi-model-manager] ${t("请求配置读取失败，本次跳过内置请求头补充")}: ${formatUnknownError(error)}`, "warning");
+				}
+				return;
+			}
 			const provider = state.providers[ctx.model.provider];
 			const model = provider?.models.find((entry) => entry.id === ctx.model!.id);
 			if (!provider?.managed || !model || (model.api ?? provider.api) !== ctx.model.api) return;

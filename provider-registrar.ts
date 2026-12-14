@@ -241,7 +241,9 @@ async function reconcileAllFromState(
 				document.requestHeaderProfiles,
 			))) {
 				const currentModel = context.model;
-				const catalogModel = currentModel && context.modelRegistry.find(currentModel.provider, currentModel.id);
+				const catalogModel = currentModel?.provider === providerId
+					? context.modelRegistry.find(currentModel.provider, currentModel.id)
+					: undefined;
 				// [喵喵喵]: 重注册会更新宿主当前模型；字段变化时保留该行为，不用 setModel 额外写入选择记录。
 				const needsModelRefresh = catalogModel !== undefined && !isDeepStrictEqual(currentModel, catalogModel);
 				// [喵喵喵]: factory 仅排队注册，必须核对宿主登记的实例，不能因本地已有记录而漏掉补注册。
