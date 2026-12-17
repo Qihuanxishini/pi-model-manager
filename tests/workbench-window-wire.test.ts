@@ -103,11 +103,18 @@ test("工作台组件：删除确认框具备警示边框、最小展示高度�
 	const window = new ModelManagerWindow(tui, recordingTheme, () => view, () => {});
 	window.focused = true;
 	try {
-		const confirmed = window.confirm("删除模型 demo/gpt-5", "只删除该模型，接入及连接配置保留。");
+		const confirmed = window.confirm("删除模型 gpt-5", "仅删除该模型，接入点与连接配置保留。", {
+			subject: "demo/gpt-5",
+			confirmLabel: "确认删除模型",
+		});
 		const lines = window.render(70);
 		assert.ok(lines.length >= 10, `删除确认框高度应有充足留白，实际为 ${lines.length} 行`);
-		assert.match(lines[0]!, /⚠ 删除模型 demo\/gpt-5/);
+		assert.match(lines[0]!, /⚠ 删除模型 gpt-5/);
 		assert.ok(styledTokens.includes("error"), "删除确认框应使用 error 警示色调");
+		const rendered = lines.join("\n");
+		assert.match(rendered, /demo\/gpt-5/);
+		assert.ok(rendered.indexOf("确认删除模型") < rendered.indexOf("取消"), "确认删除项应排在第一项");
+		assert.match(rendered, /Enter 确认删除.*Esc 取消/);
 		window.handleInput("\x1b");
 		assert.equal(await confirmed, false);
 
@@ -133,17 +140,33 @@ test("工作台组件：删除确认框具备警示边框、最小展示高度�
 	} finally { window.dispose(); }
 });
 
-test("工作台组件：窄窗口删除确认正文保留完整对象标识，默认取消", { skip: !realRuntime }, async () => {
-	const fullId = `provider/${"model-segment-".repeat(8)}target`;
+test("工作台组件：窄窗口删除确认保留完整对象标识，确认在首项且默认选中", { skip: !realRuntime }, async () => {
+	const modelId = `${"model-segment-".repeat(8)}target`;
+	const fullId = `provider/${modelId}`;
 	const view: WorkbenchView = { page: { id: "models", title: "模型", rows: [], actions: [], back() {} } };
 	const window = new ModelManagerWindow(tui, theme, () => view, () => {});
 	try {
-		const confirmed = window.confirm(`删除模型 ${fullId}`, "只删除该模型，接入保留。");
+		const confirmed = window.confirm(`删除模型 ${modelId}`, "仅删除该模型，接入点与连接配置保留。", {
+			subject: fullId,
+			confirmLabel: "确认删除模型",
+		});
 		const lines = window.render(44);
 		const body = lines.slice(1, -2).map((line) => line.slice(2, -2).trim()).join("");
-		assert.ok(body.includes(fullId), "截断的标题必须在正文中完整可读");
+		assert.ok(body.includes(fullId), "对象标识必须在正文中完整可读");
+		assert.ok(!body.includes(`删除模型 ${modelId}`), "已有正文对象标识时不应把截断标题重复插进正文");
+		window.handleInput("\x13"); // Ctrl+S 不应确认删除
 		window.handleInput("\r");
-		assert.equal(await confirmed, false);
+		assert.equal(await confirmed, true);
+
+		const cancelled = window.confirm("删除接入点配置", "连同删除其下全部 3 个模型，连接与认证配置一并移除。", {
+			subject: "OpenAI 中转 (openai-relay)",
+			confirmLabel: "确认删除接入点及 3 个模型",
+			messageTone: "warning",
+		});
+		window.handleInput("\x1b[B"); // 切换到第二项“取消”
+		assert.match(window.render(70).join("\n"), /Enter 取消操作/);
+		window.handleInput("\r");
+		assert.equal(await cancelled, false);
 	} finally { window.dispose(); }
 });
 

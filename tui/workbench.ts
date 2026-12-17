@@ -240,7 +240,16 @@ class WorkbenchController {
 		await this.refreshState();
 		const provider = this.state.providers[id];
 		if (!provider) return;
-		if (!await this.window.confirm(t("删除接入 {providerId}", { providerId: id }), t("将删除 {name} 下全部 {count} 个模型。", { name: getProviderDisplayName(id, provider), count: provider.models.length }))) return;
+		const displayName = getProviderDisplayName(id, provider);
+		const modelCount = provider.models.length;
+		const subject = displayName === id ? id : `${displayName} (${id})`;
+		const message = modelCount > 0
+			? t("连同删除其下全部 {count} 个模型，连接与认证配置一并移除。", { count: modelCount })
+			: t("仅移除该接入点及连接配置（其下暂无模型）。");
+		const confirmLabel = modelCount > 0
+			? t("确认删除接入点及 {count} 个模型", { count: modelCount })
+			: t("确认删除接入点配置");
+		if (!await this.window.confirm(t("删除接入点配置"), message, { subject, confirmLabel, messageTone: modelCount > 0 ? "warning" : "muted" })) return;
 		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteProviderConfiguration(this.pi, this.ctx, id)));
 	}
 
@@ -249,15 +258,28 @@ class WorkbenchController {
 		await this.refreshState();
 		const provider = this.state.providers[providerId];
 		if (!provider?.models.some((model) => model.id === id)) throw new Error(t("模型不存在：{fullId}", { fullId: `${providerId}/${id}` }));
-		if (!await this.window.confirm(t("删除模型 {fullId}", { fullId: `${providerId}/${id}` }), ui("只删除该模型，接入及连接配置保留。", "Only this model is deleted; the provider and connection settings are kept."))) return;
+		if (!await this.window.confirm(t("删除模型 {modelId}", { modelId: id }), t("仅删除该模型，接入点与连接配置保留。"), {
+			subject: `${providerId}/${id}`,
+			confirmLabel: t("确认删除模型"),
+			messageTone: "muted",
+		})) return;
 		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteModelConfiguration(this.pi, this.ctx, providerId, id)));
 	}
 
 	private async removeHeader(id: string): Promise<void> {
 		await this.refreshState();
-		if (!this.state.requestHeaderProfiles[id]) throw new Error(ui("请求头已不存在：", "Header profile no longer exists: ") + id);
+		const profile = this.state.requestHeaderProfiles[id];
+		if (!profile) throw new Error(ui("请求头已不存在：", "Header profile no longer exists: ") + id);
 		const providers = this.profileUsage.get(id) ?? [];
-		if (!await this.window.confirm(t("删除请求头 {profileId}", { profileId: id }), ui(`${providers.length} 个接入会改回“自动推荐”。`, `${providers.length} providers will revert to automatic headers.`) + (providers.length ? `\n${providers.join(" · ")}` : ""))) return;
+		const subject = profile.name && profile.name !== id ? `${profile.name} (${id})` : id;
+		const message = providers.length > 0
+			? `${t("{count} 个接入点将改回“自动推荐”：", { count: providers.length })}\n${providers.join(" · ")}`
+			: t("当前没有接入点使用该方案。");
+		if (!await this.window.confirm(t("删除请求头方案"), message, {
+			subject,
+			confirmLabel: t("确认删除请求头方案"),
+			messageTone: providers.length > 0 ? "warning" : "muted",
+		})) return;
 		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteRequestHeaderProfileConfiguration(this.pi, this.ctx, id)));
 	}
 

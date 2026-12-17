@@ -17,11 +17,22 @@ interface Picker {
 	allowRefresh: boolean;
 	tone: PickerTone;
 	message?: string;
+	subject?: string;
+	messageTone?: "warning" | "muted" | "text";
+	confirmMode?: boolean;
 	rank?: (ids: string[], query: string) => string[];
 	messageOffset: number;
 	messageHeight: number;
 	cache?: { query: string; options: Choice[] };
 	resolve: (result: ChoiceResult | undefined) => void;
+}
+
+export interface ConfirmOptions {
+	subject?: string;
+	confirmLabel?: string;
+	cancelLabel?: string;
+	tone?: PickerTone;
+	messageTone?: "warning" | "muted" | "text";
 }
 interface Editing {
 	row: WorkbenchRow;
@@ -102,7 +113,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		title: string,
 		options: Choice[],
 		selected?: string,
-		settings: { message?: string; searchable?: boolean; rank?: Picker["rank"]; allowSave?: boolean; allowRefresh?: boolean; tone?: PickerTone } = {},
+		settings: { message?: string; subject?: string; messageTone?: Picker["messageTone"]; confirmMode?: boolean; searchable?: boolean; rank?: Picker["rank"]; allowSave?: boolean; allowRefresh?: boolean; tone?: PickerTone } = {},
 	): Promise<ChoiceResult | undefined> {
 		if (this.closed) return undefined;
 		return new Promise((resolve) => {
@@ -115,12 +126,19 @@ export class ModelManagerWindow implements Component, Focusable {
 		});
 	}
 
-	async confirm(title: string, message: string, options: { confirmLabel?: string; cancelLabel?: string; tone?: PickerTone } = {}): Promise<boolean> {
+	async confirm(title: string, message: string, options: ConfirmOptions = {}): Promise<boolean> {
 		const tone = options.tone ?? "danger";
+		// [喵喵喵]: 确认项固定放第一项并默认选中，便于按 D 后直接回车删除；Esc 或下移可取消。
 		const result = await this.choose(title, [
-			{ id: "cancel", label: options.cancelLabel ?? ui("取消", "Cancel") },
 			{ id: "confirm", label: options.confirmLabel ?? ui("确认删除", "Confirm delete"), tone: tone === "danger" ? "danger" : undefined },
-		], "cancel", { message, tone });
+			{ id: "cancel", label: options.cancelLabel ?? ui("取消", "Cancel"), tone: "muted" },
+		], "confirm", {
+			message,
+			subject: options.subject,
+			messageTone: options.messageTone ?? "muted",
+			confirmMode: true,
+			tone,
+		});
 		return result?.id === "confirm";
 	}
 
@@ -302,7 +320,7 @@ export class ModelManagerWindow implements Component, Focusable {
 			else finish();
 			return;
 		}
-		if (picker.message && (matches(data, "pageUp") || matches(data, "pageDown"))) {
+		if ((picker.message || picker.subject) && (matches(data, "pageUp") || matches(data, "pageDown"))) {
 			picker.messageOffset = Math.max(0, picker.messageOffset + (matches(data, "pageUp") ? -1 : 1) * picker.messageHeight);
 			return;
 		}
@@ -401,14 +419,36 @@ export class ModelManagerWindow implements Component, Focusable {
 		return this.theme.fg("text", fit(`${prefix}${labelText}`, width));
 	}
 
+	private pickerMessageLines(picker: Picker, width: number): string[] {
+		const safeWidth = Math.max(1, width);
+		const lines: string[] = [];
+		const paintBody = (line: string) => picker.messageTone ? this.theme.fg(picker.messageTone, line) : line;
+		if (picker.subject) {
+			for (const raw of picker.subject.split("\n")) {
+				for (const wrapped of native.wrapTextWithAnsi(plain(raw), safeWidth)) lines.push(this.theme.bold(this.theme.fg("text", wrapped)));
+			}
+			if (picker.message) {
+				for (const raw of picker.message.split("\n")) {
+					for (const wrapped of native.wrapTextWithAnsi(plain(raw), safeWidth)) lines.push(paintBody(wrapped));
+				}
+			}
+			return lines;
+		}
+		const messageText = picker.message && native.visibleWidth(plain(picker.title)) > safeWidth - 3 ? `${picker.title}\n${picker.message}` : picker.message;
+		if (!messageText) return lines;
+		for (const raw of messageText.split("\n")) {
+			for (const wrapped of native.wrapTextWithAnsi(plain(raw), safeWidth)) lines.push(paintBody(wrapped));
+		}
+		return lines;
+	}
+
 	private pickerLines(width: number, height: number): string[] {
 		const picker = this.picker!;
 		const options = this.pickerOptions(picker);
 		if (!options.some((option) => option.id === picker.selected)) picker.selected = options[0]?.id ?? "";
 		const selected = Math.max(0, options.findIndex((option) => option.id === picker.selected));
 		const lines: string[] = [];
-		const messageText = picker.message && native.visibleWidth(plain(picker.title)) > width - 3 ? `${picker.title}\n${picker.message}` : picker.message;
-		const message = messageText?.split("\n").flatMap((line) => native.wrapTextWithAnsi(plain(line), width)) ?? [];
+		const message = this.pickerMessageLines(picker, width);
 		const minOptionSlots = Math.min(Math.max(options.length, 1), 3);
 		const topPad = !picker.searchable && message.length > 0 && height >= message.length + minOptionSlots + 4;
 		if (topPad) lines.push("");
@@ -457,7 +497,16 @@ export class ModelManagerWindow implements Component, Focusable {
 	private hints(view: WorkbenchView, list = this.currentRows(view), inner = 60): [string, string][] {
 		if (this.editing) return [[this.editing.multiline ? "Ctrl+Enter" : "Enter", ui("完成输入", "Apply input")], ...(this.editing.pair ? [["Tab", ui("名称/值", "Name/value")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ["Esc", ui("取消字段", "Cancel field")]];
 		if (this.picker) {
-			const scrollableMessage = Boolean(this.picker.message && this.picker.message.split("\n").flatMap((line) => native.wrapTextWithAnsi(plain(line), Math.max(1, inner))).length > 3);
+			const scrollableMessage = this.pickerMessageLines(this.picker, inner).length > 3;
+			if (this.picker.confirmMode) {
+				const enterLabel = this.picker.selected === "cancel" ? ui("取消操作", "Cancel") : ui("确认删除", "Confirm delete");
+				return [
+					["Enter", enterLabel],
+					["↑↓", ui("切换", "Switch")],
+					...(scrollableMessage ? [["PgUp/PgDn", ui("阅读", "Read")] as [string, string]] : []),
+					["Esc", ui("取消", "Cancel")],
+				];
+			}
 			return [
 				["↑↓", ui("选择", "Select")],
 				["Enter", ui("确认", "Confirm")],
@@ -504,7 +553,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		else if (this.editing?.multiline) body = this.editingLines(inner, this.bodyHeight);
 		else body = this.listLines(view, list, inner, this.bodyHeight);
 		const minBodyHeight = this.picker
-			? Math.min(this.bodyHeight, this.picker.message ? 7 : 8)
+			? Math.min(this.bodyHeight, this.picker.message || this.picker.subject ? 7 : 8)
 			: this.busy ? Math.min(this.bodyHeight, 5) : Math.min(this.bodyHeight, 8);
 		const visibleBody = body.slice(0, this.bodyHeight);
 		while (visibleBody.length < minBodyHeight) visibleBody.push("");
