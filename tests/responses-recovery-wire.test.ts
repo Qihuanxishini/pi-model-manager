@@ -78,9 +78,9 @@ test(`真实 Pi${magicEntry ? " + Magic Context" : ""}：不限次恢复保留�
 			name: "Gateway", api: "openai-responses", baseUrl: "https://recovery.invalid/v1", apiKey: "fake-wire-key", piModelManager: { managed: true },
 			models: [{ id: "gpt-5.2", reasoning: true, contextWindow: 128000, maxTokens: 16000, input: ["text"], cost: costs }],
 		} } }));
-		await writeFile(STATE_PATH, JSON.stringify({ version: 5, managedProviderIds: ["gateway"], providers: {
+		await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: ["gateway"], providers: {
 			gateway: { openAIResponsesAutoRecoveryEnabled: true, clientHeaderProfile: "disabled" },
-		}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} }));
+		}, models: {}, requestHeaderProfiles: {} }));
 		globalThis.fetch = async (input, init) => {
 			const request = new Request(input, init);
 			assert.equal(new URL(request.url).hostname, "recovery.invalid", "测试禁止真实外网请求");

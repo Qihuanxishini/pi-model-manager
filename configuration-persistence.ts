@@ -2,12 +2,7 @@
 // 再以可恢复事务写入两个文件。registry 刷新在释放文件锁后执行。
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-
-// [喵喵喵]: 保存后只需要刷新模型 registry，不依赖命令上下文的其余能力；
-// 声明成最小契约，session_start 的 ExtensionContext 也能直接复用这些函数。
-type RegistryRefreshContext = Pick<ExtensionContext, "modelRegistry">;
 import { unlink } from "node:fs/promises";
-import { join } from "node:path";
 import { atomicWriteText, SECURE_FILE_MODE } from "./atomic-write.ts";
 import { formatUnknownError, isObjectRecord, stringifyJson } from "./common.ts";
 import { withConfigurationLock } from "./configuration-lock.ts";
@@ -15,7 +10,6 @@ import { hashTextContent, readFileSignature, readStableTextFileSnapshot } from "
 import { t } from "./i18n.ts";
 import {
 	MODELS_JSON_PATH,
-	markManagedProvidersInDoc,
 	readModelsJsonSnapshot,
 	renameModelInDoc,
 	renameProviderInDoc,
@@ -25,22 +19,19 @@ import {
 	buildModelsDocumentWithSynchronizedModel,
 	buildModelsDocumentWithoutModel,
 	buildSynchronizedModelsDocument,
-	migrateManagedBaseUrls,
 	normalizeManagedThinkingMaps,
 } from "./models-json-sync.ts";
 import { invalidateStateCache } from "./state-cache.ts";
 import {
 	CONFIGURATION_TRANSACTION_PATH,
 	STATE_PATH,
-	STATE_DIR,
 	readMetadataStateSnapshot,
 	serializeMetadataState,
-	type MetadataDocument,
-	type MetadataStateSnapshot,
 } from "./state-metadata-store.ts";
-import { stripManagedClientHeaders } from "./presets/client-headers.ts";
-import { buildStateDocumentFromSources, tryReadStateSnapshot } from "./state-store.ts";
+import { buildStateDocumentFromModelsJson, tryReadStateSnapshot } from "./state-store.ts";
 import type { StateDocument } from "./types.ts";
+
+type RegistryRefreshContext = Pick<ExtensionContext, "modelRegistry">;
 
 interface PreparedConfigurationChange {
 	document: StateDocument;
@@ -191,17 +182,6 @@ async function writeConfigurationTransaction(
 		assertSnapshotStillCurrent(MODELS_JSON_PATH, modelsSnapshot.contentHash),
 		assertSnapshotStillCurrent(STATE_PATH, metadataSnapshot.contentHash),
 	]);
-	if (needsConfigurationMigration(metadataSnapshot)) {
-		const backupPath = join(STATE_DIR, `configuration-v6-${hashTextContent(journal.modelsJson.oldHash + journal.metadataState.oldHash).slice(0, 16)}.json`);
-		const backup = await readStableTextFileSnapshot(backupPath);
-		if (backup.source === undefined) await atomicWriteText(backupPath, stringifyJson(journal), SECURE_FILE_MODE);
-		else {
-			const saved = parseTransactionJournal(backup.source);
-			if (saved.modelsJson.oldHash !== journal.modelsJson.oldHash || saved.metadataState.oldHash !== journal.metadataState.oldHash) {
-				throw new Error(t("迁移备份内容不匹配：{path}", { path: backupPath }));
-			}
-		}
-	}
 	await atomicWriteText(TRANSACTION_PATH, stringifyJson(journal), SECURE_FILE_MODE);
 
 	try {
@@ -220,33 +200,6 @@ type ModelsDocumentMutation = (
 	change: PreparedConfigurationChange,
 ) => ModelsJsonDocument;
 
-function removePersistedBuiltinHeaders(
-	source: ModelsJsonDocument,
-	state: StateDocument,
-	metadata: MetadataDocument,
-): ModelsJsonDocument {
-	let result = source;
-	for (const [providerId, provider] of Object.entries(state.providers)) {
-		const entry = source.providers[providerId];
-		if (!provider.managed || provider.clientHeaderProfile === "custom" || !entry?.models) continue;
-		let changed = false;
-		const models = entry.models.map((model) => {
-			const generated = metadata.models[`${providerId}/${model.id}`]?.generatedClientHeaders;
-			if (!generated || !model.headers) return model;
-			// [喵喵喵]: 仅删除来源记录证明仍属插件的值；同名用户改写和没有记录的字段均保留。
-			const headers = stripManagedClientHeaders(model.headers, generated);
-			if (Object.keys(headers ?? {}).length === Object.keys(model.headers).length) return model;
-			const next = { ...model };
-			if (headers) next.headers = headers;
-			else delete next.headers;
-			changed = true;
-			return next;
-		});
-		if (changed) result = { ...result, providers: { ...result.providers, [providerId]: { ...entry, models } } };
-	}
-	return result;
-}
-
 async function persistConfigurationInsideLock(
 	prepare: PrepareConfigurationChange,
 	mutateModels: ModelsDocumentMutation,
@@ -258,20 +211,7 @@ async function persistConfigurationInsideLock(
 		readModelsJsonSnapshot(),
 		readMetadataStateSnapshot(),
 	]);
-	const latest = await buildStateDocumentFromSources(modelsSnapshot.document, metadataSnapshot);
-	const sourceWithOwnershipMarkers = metadataSnapshot.requirePluginManagedProviderMarker
-		? modelsSnapshot.document
-		: markManagedProvidersInDoc(modelsSnapshot.document, latest.managedProviderIds);
-	const sourceWithLegacyProviders = buildSynchronizedModelsDocument(
-		latest,
-		sourceWithOwnershipMarkers,
-		[],
-		Object.keys(metadataSnapshot.legacyProviders),
-	);
-	const sourceWithCurrentHeaders = removePersistedBuiltinHeaders(sourceWithLegacyProviders, latest, metadataSnapshot.metadata);
-	const migratedSource = metadataSnapshot.metadata.version < 5
-		? migrateManagedBaseUrls(latest, sourceWithCurrentHeaders)
-		: sourceWithCurrentHeaders;
+	const latest = await buildStateDocumentFromModelsJson(modelsSnapshot.document, metadataSnapshot.metadata);
 	const existingProviderIds = new Set(Object.keys(latest.providers));
 	const change = prepare(latest);
 	// [喵喵喵]: 原生扩展可只保存覆盖项而不列 models；目录过滤掉的节点仍占用 ID，不允许新建时覆盖。
@@ -280,44 +220,35 @@ async function persistConfigurationInsideLock(
 			throw new Error(t("models.json 中已存在接入：{providerId}", { providerId }));
 		}
 	}
-	const nextModels = normalizeManagedThinkingMaps(mutateModels(migratedSource, change), change.document);
+	const nextModels = normalizeManagedThinkingMaps(mutateModels(modelsSnapshot.document, change), change.document);
 	const modelsTarget = nextModels === modelsSnapshot.document && modelsSnapshot.source !== undefined
 		? modelsSnapshot.source
 		: stringifyJson(nextModels);
 	const metadataTarget = serializeMetadataState(change.document, {
 		previous: metadataSnapshot.metadata,
 		models: nextModels,
-		isModelRewritten: (providerId, modelId) => Object.hasOwn(metadataSnapshot.legacyProviders, providerId)
-			|| isModelRewritten(providerId, modelId, change),
+		isModelRewritten: (providerId, modelId) => isModelRewritten(providerId, modelId, change),
 	});
 	await writeConfigurationTransaction(modelsSnapshot, metadataSnapshot, modelsTarget, metadataTarget);
 	return change.document;
 }
 
-function needsConfigurationMigration(snapshot: MetadataStateSnapshot): boolean {
-	const metadata = snapshot.metadata;
-	return metadata.version < 6 || snapshot.hasLegacyClientHeaderCaptures
-		|| Object.entries(metadata.models).some(([fullId, model]) => model.generatedClientHeaders !== undefined
-			&& metadata.providers[fullId.slice(0, fullId.indexOf("/"))]?.clientHeaderProfile !== "custom");
-}
-
-/** 在 catalog 注册前升级地址、清理旧内置头，并使原生目录使用完整同名档位。 */
-export async function migrateManagedConfiguration(): Promise<boolean> {
+/** 注册前同步受管模型的思考档位，不重写地址或私有元数据。 */
+export async function syncManagedThinkingMaps(): Promise<boolean> {
 	const snapshot = await tryReadStateSnapshot();
-	if (snapshot && !needsConfigurationMigration(snapshot.metadata)) {
-		const state = await buildStateDocumentFromSources(snapshot.models.document, snapshot.metadata);
+	if (snapshot) {
+		const state = await buildStateDocumentFromModelsJson(snapshot.models.document, snapshot.metadata.metadata);
 		if (normalizeManagedThinkingMaps(snapshot.models.document, state) === snapshot.models.document) return false;
 	}
 	return withConfigurationLock(async () => {
 		await recoverPendingConfigurationTransactionInsideLock();
-		// [喵喵喵]: 锁外快照只用于免写判断；等待锁期间配置可能已被其它会话迁移，写入前须重新判定。
+		// [喵喵喵]: 锁外快照只用于免写判断，等待锁期间配置可能已变化。
 		const [models, metadata] = await Promise.all([readModelsJsonSnapshot(), readMetadataStateSnapshot()]);
-		const state = await buildStateDocumentFromSources(models.document, metadata);
-		if (!needsConfigurationMigration(metadata) && normalizeManagedThinkingMaps(models.document, state) === models.document) return false;
-		await persistConfigurationInsideLock(
-			(document) => ({ document, changedProviderIds: [], removedProviderIds: [] }),
-			(source) => source,
-		);
+		if (metadata.source === undefined) return false;
+		const state = await buildStateDocumentFromModelsJson(models.document, metadata.metadata);
+		const next = normalizeManagedThinkingMaps(models.document, state);
+		if (next === models.document) return false;
+		await writeConfigurationTransaction(models, metadata, stringifyJson(next), metadata.source);
 		invalidateStateCache();
 		return true;
 	});

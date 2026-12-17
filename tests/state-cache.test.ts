@@ -14,7 +14,7 @@ beforeEach(async () => {
 	invalidateStateCache();
 	await mkdir(STATE_DIR, { recursive: true });
 	await writeFile(MODELS_JSON_PATH, JSON.stringify({ providers: {} }));
-	await writeFile(STATE_PATH, JSON.stringify({ version: 5, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} }));
+	await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} }));
 });
 after(async () => { await rm(agentDir, { recursive: true, force: true }); });
 

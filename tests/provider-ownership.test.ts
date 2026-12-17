@@ -57,24 +57,12 @@ test("没有插件 Metadata 的原生 Provider 保持未管理且保留原生 He
 	assert.deepEqual(state.managedProviderIds, []);
 });
 
-test("v2 Metadata 迁移会从已有 Provider Metadata 推断受管理集合", async () => {
-	await writeFile(STATE_PATH, `${JSON.stringify({
-		version: 2,
-		providers: { external: { clientHeaderProfile: "disabled" } },
-		models: {},
-		requestHeaderProfiles: {},
-	}, null, 2)}\n`, "utf8");
-	const snapshot = await readMetadataStateSnapshot();
-	assert.deepEqual(snapshot.metadata.managedProviderIds, ["external"]);
-
-	const state = await buildStateDocumentFromModelsJson(externalModels, snapshot.metadata);
-	assert.equal(state.providers.external!.managed, true);
-});
-
-test("v4 所有权标记阻止陈旧 Provider ID 接管同名原生配置", async () => {
-	const metadata = createEmptyMetadata();
-	metadata.managedProviderIds = ["external"];
-	const reusedState = await buildStateDocumentFromModelsJson(externalModels, metadata, true);
+test("v6 可从元数据推导接入 ID，仍须原生标记且尊重显式空列表", async () => {
+	const source = { version: 6, providers: { other: {} }, models: { "external/external-model": {} } };
+	await writeFile(STATE_PATH, JSON.stringify(source));
+	const { metadata } = await readMetadataStateSnapshot();
+	assert.deepEqual(metadata.managedProviderIds, ["other", "external"]);
+	const reusedState = await buildStateDocumentFromModelsJson(externalModels, metadata);
 	assert.deepEqual(reusedState.managedProviderIds, []);
 	assert.equal(reusedState.providers.external!.managed, false);
 
@@ -86,20 +74,14 @@ test("v4 所有权标记阻止陈旧 Provider ID 接管同名原生配置", asyn
 		providers: { external: typeof externalModels.providers.external & { piModelManager: { managed: true } } };
 	};
 	markedModels.providers.external.piModelManager = { managed: true };
-	const managedState = await buildStateDocumentFromModelsJson(markedModels, metadata, true);
+	const managedState = await buildStateDocumentFromModelsJson(markedModels, metadata);
 	assert.equal(managedState.providers.external!.managed, true);
 	assert.deepEqual(managedState.managedProviderIds, ["external"]);
-});
 
-test("v2 Metadata 也会从 Model Metadata 键恢复 Provider 所有权", async () => {
-	await writeFile(STATE_PATH, `${JSON.stringify({
-		version: 2,
-		providers: {},
-		models: { "external/external-model": { openAIServiceTier: "priority" } },
-		requestHeaderProfiles: {},
-	}, null, 2)}\n`, "utf8");
-	const snapshot = await readMetadataStateSnapshot();
-	assert.deepEqual(snapshot.metadata.managedProviderIds, ["external"]);
+	await writeFile(STATE_PATH, JSON.stringify({ ...source, managedProviderIds: [] }));
+	const explicit = await readMetadataStateSnapshot();
+	const unmanaged = await buildStateDocumentFromModelsJson(markedModels, explicit.metadata);
+	assert.equal(unmanaged.providers.external!.managed, false);
 });
 
 test("请求头 Profile 重命名只传播到受管理 Provider", () => {
@@ -210,7 +192,7 @@ test("Responses 流结束兼容只写入插件 Metadata 并可恢复", async () 
 			},
 		},
 	};
-	const restored = await buildStateDocumentFromModelsJson(nativeModels, metadata.metadata, true);
+	const restored = await buildStateDocumentFromModelsJson(nativeModels, metadata.metadata);
 	assert.equal(restored.providers.gateway!.openAIResponsesStreamCompletionMode, "terminal-event");
 	assert.equal((nativeModels.providers.gateway as Record<string, unknown>).openAIResponsesStreamCompletionMode, undefined);
 });
@@ -220,6 +202,7 @@ test("读回时剥离与接入级同名同值的继承请求头，保留模型�
 	const models = {
 		providers: {
 			stripme: {
+				piModelManager: { managed: true },
 				name: "Strip Me",
 				api: "openai-completions",
 				baseUrl: "https://strip.test/v1",
@@ -245,6 +228,7 @@ test("接入级请求头往返后重新写回模型条目（写回合并语义�
 	const models = {
 		providers: {
 			syncme: {
+				piModelManager: { managed: true },
 				name: "Sync Me",
 				api: "openai-completions",
 				baseUrl: "https://sync.test/v1",

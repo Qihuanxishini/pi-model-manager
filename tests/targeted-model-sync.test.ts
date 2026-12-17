@@ -132,6 +132,7 @@ test("Google 模型读取、编辑和保存时清除旧档位限制", async () =
 	const source: ModelsJsonDocument = {
 		providers: {
 			managed: {
+				piModelManager: { managed: true },
 				api: "google-generative-ai",
 				baseUrl: "https://generativelanguage.googleapis.com/v1beta",
 				models: [{ ...createModel("edited"), reasoning: true, thinkingLevelMap: { minimal: null, high: "medium", xhigh: "xhigh" } }],
@@ -165,7 +166,7 @@ test("所有 API 与模型 ID 都开放完整同名档位并忽略存量限制",
 		const baseUrl = api === "google-generative-ai" ? "https://gateway.invalid/v1beta" : "https://gateway.invalid/v1";
 		for (const id of ["gpt-5", "gemini-2.5-flash", "custom-model"]) {
 			const source: ModelsJsonDocument = { providers: { managed: {
-				api, baseUrl,
+				api, baseUrl, piModelManager: { managed: true },
 				models: [{ ...createModel(id), reasoning: true, thinkingLevelMap: { minimal: null, high: "medium", xhigh: null, max: null } }],
 			} } };
 			const state = await buildStateDocumentFromModelsJson(source, metadata);

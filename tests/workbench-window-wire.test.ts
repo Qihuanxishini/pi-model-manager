@@ -249,6 +249,17 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		assert.equal(JSON.parse(await readFile(modelsPath, "utf8")).providers["saved-provider"].name, "Edited again");
 
 		await page().back();
+		assert.equal(page().id, "providers");
+		assert.equal(window!.selectedRow(), "saved-provider");
+		window!.handleInput("e");
+		for (let attempt = 0; attempt < 100 && (window as any).running; attempt++) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		assert.equal(page().id, "edit-provider:saved-provider");
+		assert.equal(page().rows.find((row) => row.id === "providerName")!.edit!.value, "Edited again");
+		await page().back();
+		assert.equal(page().id, "providers");
+		assert.equal(window!.selectedRow(), "saved-provider");
 		await page().actions.find((action) => action.key === "h")!.run();
 		await page().actions.find((action) => action.key === "n")!.run();
 		window!.handleInput("\x1b");

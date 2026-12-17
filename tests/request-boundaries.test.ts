@@ -40,7 +40,7 @@ async function seed(managed: boolean) {
 		api: "openai-responses", baseUrl: "https://gw.test/v1", piModelManager: { managed },
 		models: [{ id: "responses" }, { id: "claude", api: "anthropic-messages" }],
 	} } }));
-	await writeFile(STATE_PATH, JSON.stringify({ version: 5, managedProviderIds: ["gateway"], providers: { gateway: { clientHeaderProfile: "claude-code" } }, models: { "gateway/responses": { openAIServiceTier: "priority" } }, requestHeaderProfiles: {}, clientHeaderCaptures: {} }));
+	await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: ["gateway"], providers: { gateway: { clientHeaderProfile: "claude-code" } }, models: { "gateway/responses": { openAIServiceTier: "priority" } }, requestHeaderProfiles: {} }));
 	invalidateStateCache();
 }
 const context = (id: string, api: string) => ({ model: { provider: "gateway", id, api }, hasUI: false }) as any;

@@ -442,13 +442,12 @@ export class ModelManagerWindow implements Component, Focusable {
 		return lines;
 	}
 
-	private pickerLines(width: number, height: number): string[] {
+	private pickerLines(width: number, height: number, message: readonly string[]): string[] {
 		const picker = this.picker!;
 		const options = this.pickerOptions(picker);
 		if (!options.some((option) => option.id === picker.selected)) picker.selected = options[0]?.id ?? "";
 		const selected = Math.max(0, options.findIndex((option) => option.id === picker.selected));
 		const lines: string[] = [];
-		const message = this.pickerMessageLines(picker, width);
 		const minOptionSlots = Math.min(Math.max(options.length, 1), 3);
 		const topPad = !picker.searchable && message.length > 0 && height >= message.length + minOptionSlots + 4;
 		if (topPad) lines.push("");
@@ -494,10 +493,9 @@ export class ModelManagerWindow implements Component, Focusable {
 		return [...lines];
 	}
 
-	private hints(view: WorkbenchView, list = this.currentRows(view), inner = 60): [string, string][] {
+	private hints(view: WorkbenchView, list = this.currentRows(view), scrollableMessage = false): [string, string][] {
 		if (this.editing) return [[this.editing.multiline ? "Ctrl+Enter" : "Enter", ui("完成输入", "Apply input")], ...(this.editing.pair ? [["Tab", ui("名称/值", "Name/value")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ["Esc", ui("取消字段", "Cancel field")]];
 		if (this.picker) {
-			const scrollableMessage = this.pickerMessageLines(this.picker, inner).length > 3;
 			if (this.picker.confirmMode) {
 				const enterLabel = this.picker.selected === "cancel" ? ui("取消操作", "Cancel") : ui("确认删除", "Confirm delete");
 				return [
@@ -539,7 +537,8 @@ export class ModelManagerWindow implements Component, Focusable {
 		const lines = [border("╭") + this.theme.bold(this.theme.fg(titleColor, heading)) + border("─".repeat(Math.max(0, width - 2 - native.visibleWidth(heading)))) + border("╮")];
 		const frame = (line: string) => border("│ ") + fit(line, inner) + border(" │");
 		const list = this.currentRows(view);
-		const hints = this.hints(view, list, inner);
+		const message = this.picker ? this.pickerMessageLines(this.picker, inner) : [];
+		const hints = this.hints(view, list, message.length > 3);
 		let footer = native.wrapTextWithAnsi(hints.map(([key, label]) => `${this.theme.bold(this.theme.fg("accent", key))} ${this.theme.fg("text", label)}`).join("  "), inner);
 		if (footer.length > Math.max(2, Math.floor(height / 3))) footer = native.wrapTextWithAnsi(this.theme.bold(this.theme.fg("accent", hints.map(([key]) => key).join("  "))), inner);
 		const selected = list.selected;
@@ -548,7 +547,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		const detail = !this.picker && !this.busy && description ? description.split("\n").flatMap((line) => native.wrapTextWithAnsi(plain(line), inner)).slice(0, detailLimit) : [];
 		this.bodyHeight = Math.max(1, height - 3 - footer.length - detail.length);
 		let body: string[];
-		if (this.picker) body = this.pickerLines(inner, this.bodyHeight);
+		if (this.picker) body = this.pickerLines(inner, this.bodyHeight, message);
 		else if (this.busy) body = ["", this.theme.fg("accent", this.busy.label)];
 		else if (this.editing?.multiline) body = this.editingLines(inner, this.bodyHeight);
 		else body = this.listLines(view, list, inner, this.bodyHeight);

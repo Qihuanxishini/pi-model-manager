@@ -4,7 +4,6 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, beforeEach } from "node:test";
-import type { StateDocument } from "../types.ts";
 
 const agentDir = join(tmpdir(), `pi-model-manager-persistence-${process.pid}`);
 process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -14,12 +13,11 @@ const {
 	persistManagedConfiguration,
 	persistModelConfiguration,
 	recoverPendingConfigurationTransaction,
-	migrateManagedConfiguration,
+	syncManagedThinkingMaps,
 } = await import("../configuration-persistence.ts");
 const { STATE_DIR, STATE_PATH } = await import("../state-metadata-store.ts");
 const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
 const { readState } = await import("../state-store.ts");
-const { findProvidersNeedingBaseUrlNormalization, normalizeProviderBaseUrlsInDocument } = await import("../state-document.ts");
 
 const transactionPath = join(STATE_DIR, "config-transaction.json");
 
@@ -54,7 +52,7 @@ async function pathExists(path: string): Promise<boolean> {
 	}
 }
 
-test("配置已就绪且无事务时，启动恢复和迁移不获取写锁", async (t) => {
+test("配置已就绪且无事务时，启动恢复和档位检查不获取写锁", async (t) => {
 	const modelsSource = jsonSource({ providers: { managed: {
 		api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true }, models: [{ id: "ready" }],
 	} } });
@@ -71,13 +69,13 @@ test("配置已就绪且无事务时，启动恢复和迁移不获取写锁", as
 	t.after(() => { mkdirMock.mock.restore(); syncBuiltinESMExports(); });
 
 	assert.equal(await recoverPendingConfigurationTransaction(), false);
-	assert.equal(await migrateManagedConfiguration(), false);
+	assert.equal(await syncManagedThinkingMaps(), false);
 	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), modelsSource);
 	assert.equal(await readFile(STATE_PATH, "utf8"), metadataSource);
 	assert.equal(await pathExists(transactionPath), false);
 });
 
-test("只读迁移检查期间出现事务时，回到锁内恢复并按最新配置判定", async (t) => {
+test("只读档位检查期间出现事务时，回到锁内恢复并按最新配置判定", async (t) => {
 	const models = (id: string) => jsonSource({ providers: { managed: {
 		api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true }, models: [{ id }],
 	} } });
@@ -104,7 +102,7 @@ test("只读迁移检查期间出现事务时，回到锁内恢复并按最新�
 	syncBuiltinESMExports();
 	t.after(() => { readFileMock.mock.restore(); syncBuiltinESMExports(); });
 
-	assert.equal(await migrateManagedConfiguration(), false);
+	assert.equal(await syncManagedThinkingMaps(), false);
 	assert.equal(interrupted, true, "必须覆盖快路径读取后的并发变化窗口");
 	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), targetModels);
 	assert.equal(await readFile(STATE_PATH, "utf8"), targetState);
@@ -118,14 +116,14 @@ test("存量受管理档位在注册前持久化修正且再次启动不重写",
 	const external = { ...managed, piModelManager: undefined };
 	await writeFile(MODELS_JSON_PATH, jsonSource({ providers: { managed, external } }));
 	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: ["managed"], providers: {}, models: {}, requestHeaderProfiles: {} }));
-	assert.equal(await migrateManagedConfiguration(), true);
+	assert.equal(await syncManagedThinkingMaps(), true);
 	const first = await readFile(MODELS_JSON_PATH, "utf8");
 	const saved = JSON.parse(first);
 	const expected = { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
 	assert.deepEqual(saved.providers.managed.models[0].thinkingLevelMap, expected);
 	assert.deepEqual(saved.providers.managed.modelOverrides.m, { thinkingLevelMap: expected, maxTokens: 1000 });
 	assert.deepEqual(saved.providers.external, JSON.parse(JSON.stringify(external)));
-	assert.equal(await migrateManagedConfiguration(), false);
+	assert.equal(await syncManagedThinkingMaps(), false);
 	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), first);
 });
 
@@ -148,8 +146,8 @@ test("保存仅刷新本地目录，返回错误与取消不能伪装为完全�
 test("未完成双文件事务会补齐旧版本一端并删除意图文件", async () => {
 	const oldModels = jsonSource({ providers: { managed: { models: [{ id: "old" }] } } });
 	const targetModels = jsonSource({ providers: { managed: { models: [{ id: "new" }] } } });
-	const oldState = jsonSource({ version: 3, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} });
-	const targetState = jsonSource({ version: 3, managedProviderIds: ["managed"], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+	const oldState = jsonSource({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} });
+	const targetState = jsonSource({ version: 6, managedProviderIds: ["managed"], providers: {}, models: {}, requestHeaderProfiles: {} });
 	const journal = {
 		version: 1,
 		createdAt: new Date().toISOString(),
@@ -171,8 +169,8 @@ test("恢复遇到事务外部内容时不覆盖任一文件并保留意图", as
 	const expectedOldModels = jsonSource({ providers: {} });
 	const externalModels = jsonSource({ providers: { external: { models: [{ id: "external" }] } } });
 	const targetModels = jsonSource({ providers: { managed: { models: [{ id: "new" }] } } });
-	const oldState = jsonSource({ version: 3, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} });
-	const targetState = jsonSource({ version: 3, managedProviderIds: ["managed"], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+	const oldState = jsonSource({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} });
+	const targetState = jsonSource({ version: 6, managedProviderIds: ["managed"], providers: {}, models: {}, requestHeaderProfiles: {} });
 	const journal = {
 		version: 1,
 		createdAt: new Date().toISOString(),
@@ -196,6 +194,7 @@ test("真实 Model 持久化事务只更新目标节点并刷新 registry", asyn
 		providers: {
 			managed: {
 				name: "Managed",
+				piModelManager: { managed: true },
 				api: "openai-responses",
 				baseUrl: "https://example.test/v1",
 				providerExtension: "preserve-provider",
@@ -213,12 +212,11 @@ test("真实 Model 持久化事务只更新目标节点并刷新 registry", asyn
 		},
 	};
 	const metadata = {
-		version: 3,
+		version: 6,
 		managedProviderIds: ["managed"],
 		providers: {},
 		models: {},
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	};
 	await writeFile(MODELS_JSON_PATH, jsonSource(models), "utf8");
 	await writeFile(STATE_PATH, jsonSource(metadata), "utf8");
@@ -254,12 +252,11 @@ test("真实 Model 持久化事务只更新目标节点并刷新 registry", asyn
 test("仅保存 Metadata 时保持 models.json 原始文本不变", async () => {
 	const modelsSource = '{"providers":{"external":{"api":"openai-completions","baseUrl":"https://external.test/v1","models":[{"id":"external"}]}}}\n\n';
 	const metadata = {
-		version: 3,
+		version: 6,
 		managedProviderIds: [],
 		providers: {},
 		models: {},
 		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
 	};
 	await writeFile(MODELS_JSON_PATH, modelsSource, "utf8");
 	await writeFile(STATE_PATH, jsonSource(metadata), "utf8");
@@ -274,69 +271,23 @@ test("仅保存 Metadata 时保持 models.json 原始文本不变", async () => 
 	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), modelsSource);
 });
 
-test("v1 legacy Provider 会在任意配置保存时迁入 models.json", async () => {
-	const legacyState = {
-		version: 1,
-		providers: {
-			legacy: {
-				name: "Legacy",
-				api: "openai-completions",
-				baseUrl: "https://legacy.test/v1",
-				clientHeaderProfile: "recommended",
-				models: [{
-					id: "legacy-model",
-					reasoning: false,
-					input: ["text"],
-					contextWindow: 16_000,
-					maxTokens: 4_000,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				}],
-			},
-		},
-		requestHeaderProfiles: {},
-		clientHeaderCaptures: {},
-	};
-	await writeFile(MODELS_JSON_PATH, jsonSource({ providers: {} }), "utf8");
-	await writeFile(STATE_PATH, jsonSource(legacyState), "utf8");
-	const ctx = { modelRegistry: { refresh: async () => undefined } } as any;
-
-	await persistManagedConfiguration(ctx, (latest) => {
-		const document = structuredClone(latest);
-		document.requestHeaderProfiles.example = { name: "Example", headers: { "x-client": "test" } };
-		return { document, changedProviderIds: [], removedProviderIds: [] };
-	});
-
-	const models = JSON.parse(await readFile(MODELS_JSON_PATH, "utf8"));
-	assert.equal(models.providers.legacy.models[0].id, "legacy-model");
-	assert.equal(models.providers.legacy.piModelManager.managed, true);
-	assert.equal(JSON.parse(await readFile(STATE_PATH, "utf8")).version, 6);
-	const state = await readState();
-	assert.equal(state.providers.legacy?.managed, true);
-	assert.equal(state.providers.legacy?.models[0]?.id, "legacy-model");
-});
-
-test("baseUrl 迁移只挑受管理且确实需要归一化的接入", () => {
-	const document = {
-		providers: {
-			managedStale: { api: "openai-responses", baseUrl: "https://api.deepseek.com", managed: true, models: [] },
-			managedOk: { api: "openai-responses", baseUrl: "https://api.deepseek.com/v1", managed: true, models: [] },
-			managedAnthropic: { api: "anthropic-messages", baseUrl: "https://api.anthropic.com", managed: true, models: [] },
-			nativeStale: { api: "openai-responses", baseUrl: "https://native.example.com", managed: false, models: [] },
-		},
-		requestHeaderProfiles: {},
-	} as unknown as StateDocument;
-
-	const targets = findProvidersNeedingBaseUrlNormalization(document);
-	assert.deepEqual(targets, ["managedStale", "managedAnthropic"], "只补齐受管理接入的默认 API 版本");
-
-	const next = normalizeProviderBaseUrlsInDocument(document, targets);
-	assert.equal(next.providers.managedStale!.baseUrl, "https://api.deepseek.com/v1");
-	assert.equal(next.providers.managedAnthropic!.baseUrl, "https://api.anthropic.com/v1");
-	assert.equal(next.providers.nativeStale!.baseUrl, "https://native.example.com", "原生接入的 baseUrl 不是本插件写的，不能代改");
-	assert.equal(document.providers.managedStale!.baseUrl, "https://api.deepseek.com", "原文档必须保持不可变");
-
-	// 迁移后重跑检测必须为空，保证不会每次启动都写盘
-	assert.deepEqual(findProvidersNeedingBaseUrlNormalization(next), []);
+test("旧版配置在读取、启动同步和保存时均拒绝处理，保留双文件原文", async () => {
+	const models = jsonSource({ providers: { managed: {
+		api: "openai-responses", baseUrl: "https://fixture.test", piModelManager: { managed: true },
+		models: [{ id: "old", reasoning: true, thinkingLevelMap: { high: "medium" } }],
+	} } });
+	await writeFile(MODELS_JSON_PATH, models);
+	const ctx = { modelRegistry: { async refresh() { assert.fail("拒写不得刷新 registry"); } } } as any;
+	for (const version of [1, 2, 3, 4, 5]) {
+		const metadata = jsonSource({ version, managedProviderIds: ["managed"], providers: {}, models: {}, requestHeaderProfiles: {} });
+		await writeFile(STATE_PATH, metadata);
+		await assert.rejects(readState(), /仅支持 v6/);
+		await assert.rejects(syncManagedThinkingMaps(), /仅支持 v6/);
+		await assert.rejects(persistManagedConfiguration(ctx, () => assert.fail("旧版配置不得进入 mutation")), /仅支持 v6/);
+		assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), models);
+		assert.equal(await readFile(STATE_PATH, "utf8"), metadata);
+		assert.equal(await pathExists(transactionPath), false);
+	}
 });
 
 test("atomicWriteText 显式传入 SECURE_FILE_MODE 时配置文件落地 0o600", async () => {
@@ -368,7 +319,7 @@ test("内置 Codex 只在运行时派生，保存保留显式头且不复制接�
 		api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true },
 		models: [{ id: "provider-ua" }, { id: "model-ua" }, { id: "explicit-version" }],
 	} } }));
-	await writeFile(STATE_PATH, jsonSource({ version: 5, managedProviderIds: ["codex"], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} }));
+	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: ["codex"], providers: {}, models: {}, requestHeaderProfiles: {} }));
 	const ctx = { modelRegistry: { async refresh() {} } } as any;
 	await persistManagedConfiguration(ctx, (latest) => {
 		const document = structuredClone(latest);
@@ -407,51 +358,38 @@ test("内置 Codex 只在运行时派生，保存保留显式头且不复制接�
 	assert.equal(disabled[2].headers.version, explicitVersion);
 });
 
-test("内置头迁移只清已记录生成值，保留用户改写、自定义和原生接入且重复保存不回填", async () => {
-	const oldHeaders = { "user-agent": "old-client/1", version: "old-version" };
+test("定点保存保留自定义头来源和用户显式头，更新方案不遗留旧值", async () => {
+	const oldHeaders = { "x-client": "old", "x-retired": "remove" };
 	const models = [
 		{ id: "generated", headers: { ...oldHeaders, "x-user-header": "keep" } },
-		{ id: "edited", headers: { ...oldHeaders, "User-Agent": "user-client" } },
-		{ id: "untracked", headers: { ...oldHeaders } },
+		{ id: "edited", headers: { ...oldHeaders, "x-retired": "user-value" } },
 	];
-	delete (models[1]!.headers as Record<string, string>)["user-agent"];
 	const providers = {
-		builtin: { api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true }, models },
-		custom: { api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true }, models: [{ id: "custom", headers: oldHeaders }] },
+		custom: { api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true }, models },
 		native: { api: "openai-responses", baseUrl: "https://fixture.test/v1", models: [{ id: "native", headers: oldHeaders }] },
 	};
 	await writeFile(MODELS_JSON_PATH, jsonSource({ providers }));
-	await writeFile(STATE_PATH, jsonSource({ version: 5, managedProviderIds: ["builtin", "custom"],
+	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: ["custom"],
 		providers: { custom: { clientHeaderProfile: "custom", requestHeaderProfileId: "own" } },
-		models: Object.fromEntries(["builtin/generated", "builtin/edited", "custom/custom", "native/native"].map((id) => [id, { generatedClientHeaders: oldHeaders }])),
+		models: Object.fromEntries(models.map(({ id }) => [`custom/${id}`, { generatedClientHeaders: oldHeaders }])),
 		requestHeaderProfiles: { own: { name: "Own", headers: oldHeaders } },
-		clientHeaderCaptures: { "codex-cli": { capturedAt: "fixture", headers: { "user-agent": "stale-capture" } } },
 	}));
-	assert.equal(await migrateManagedConfiguration(), true);
-	const migrated = JSON.parse(await readFile(MODELS_JSON_PATH, "utf8"));
-	assert.deepEqual(migrated.providers.builtin.models[0].headers, { "x-user-header": "keep" });
-	assert.deepEqual(migrated.providers.builtin.models[1].headers, { "User-Agent": "user-client" });
-	assert.deepEqual(migrated.providers.builtin.models[2], models[2]);
-	assert.deepEqual(migrated.providers.custom, providers.custom);
-	assert.deepEqual(migrated.providers.native, providers.native);
-	const metadata = JSON.parse(await readFile(STATE_PATH, "utf8"));
-	assert.equal(metadata.version, 6);
-	assert.equal(metadata.clientHeaderCaptures, undefined);
-	assert.equal(metadata.models["builtin/generated"]?.generatedClientHeaders, undefined);
-	assert.deepEqual(metadata.models["custom/custom"].generatedClientHeaders, oldHeaders);
-	assert.equal(await migrateManagedConfiguration(), false);
 	const ctx = { modelRegistry: { async refresh() {} } } as any;
 	await persistModelConfiguration(ctx, (latest) => {
-		latest.providers.builtin!.models[0]!.name = "Edited";
-		return { document: latest, changedProviderIds: ["builtin"], removedProviderIds: [] };
-	}, "builtin", "generated");
+		latest.providers.custom!.models[0]!.name = "Edited";
+		return { document: latest, changedProviderIds: ["custom"], removedProviderIds: [] };
+	}, "custom", "generated");
+	const metadata = JSON.parse(await readFile(STATE_PATH, "utf8"));
+	assert.deepEqual(metadata.models["custom/generated"].generatedClientHeaders, oldHeaders);
+	assert.deepEqual(metadata.models["custom/edited"].generatedClientHeaders, { "x-client": "old" });
+	await persistManagedConfiguration(ctx, (latest) => {
+		latest.requestHeaderProfiles.own!.headers = { "x-client": "new" };
+		return { document: latest, changedProviderIds: ["custom"], removedProviderIds: [] };
+	});
 	const saved = JSON.parse(await readFile(MODELS_JSON_PATH, "utf8"));
-	assert.deepEqual(saved.providers.builtin.models[0].headers, { "x-user-header": "keep" });
-	assert.deepEqual(saved.providers.builtin.models.slice(1), migrated.providers.builtin.models.slice(1));
-	const { buildModelRequestHeaders } = await import("../model-request-headers.ts");
-	const { CODEX_CLI_CLIENT_HEADERS } = await import("../presets/builtin-client-headers.ts");
-	const stored = (await readState()).providers.builtin!;
-	assert.equal(buildModelRequestHeaders(stored, stored.models[0]!, {})!["user-agent"], CODEX_CLI_CLIENT_HEADERS["user-agent"]);
+	assert.deepEqual(saved.providers.custom.models[0].headers, { "x-client": "new", "x-user-header": "keep" });
+	assert.deepEqual(saved.providers.custom.models[1].headers, { "x-client": "new", "x-retired": "user-value" });
+	assert.deepEqual(saved.providers.native, providers.native);
 });
 
 test("过期编辑器创建和重命名发生重名时，锁内拒绝且不覆盖双文件", async () => {
@@ -462,8 +400,8 @@ test("过期编辑器创建和重命名发生重名时，锁内拒绝且不覆�
 		taken: { api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true }, models: [{ id: "kept" }, { id: "other" }] },
 		source: { api: "openai-responses", baseUrl: "https://source.test/v1", piModelManager: { managed: true }, models: [{ id: "source-model" }] },
 	} });
-	const metadataSource = jsonSource({ version: 5, managedProviderIds: ["taken", "source"], providers: {}, models: {},
-		requestHeaderProfiles: { taken: { name: "Kept", headers: { "x-tenant": "kept" } }, source: { name: "Source", headers: { "x-tenant": "source" } } }, clientHeaderCaptures: {} });
+	const metadataSource = jsonSource({ version: 6, managedProviderIds: ["taken", "source"], providers: {}, models: {},
+		requestHeaderProfiles: { taken: { name: "Kept", headers: { "x-tenant": "kept" } }, source: { name: "Source", headers: { "x-tenant": "source" } } } });
 	await writeFile(MODELS_JSON_PATH, modelsSource);
 	await writeFile(STATE_PATH, metadataSource);
 	const latest = await readState();
@@ -488,7 +426,7 @@ test("未列 models 的原生接入仍占用 ID，新建接入拒写", async () 
 	const { createProviderDraft } = await import("../state-document.ts");
 	const { saveProviderConfiguration } = await import("../model-mutations.ts");
 	const modelsSource = jsonSource({ providers: { reserved: { headers: { "x-existing": "keep" }, modelOverrides: { original: { contextWindow: 32000 } } } } });
-	const metadataSource = jsonSource({ version: 5, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+	const metadataSource = jsonSource({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} });
 	await writeFile(MODELS_JSON_PATH, modelsSource);
 	await writeFile(STATE_PATH, metadataSource);
 	const latest = await readState();
@@ -502,7 +440,7 @@ test("未列 models 的原生接入仍占用 ID，新建接入拒写", async () 
 });
 
 test("providers 类型损坏拒绝事务且保留原文，字段缺失仍允许初始化", async () => {
-	const metadataSource = jsonSource({ version: 5, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} });
+	const metadataSource = jsonSource({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} });
 	await writeFile(STATE_PATH, metadataSource);
 	const ctx = { modelRegistry: { async refresh() {} } } as any;
 	for (const providers of [null, [{ id: "keep" }], "keep", false, 7]) {
@@ -549,7 +487,7 @@ test("原生接入仅在末模型声明连接信息时，删除后仍可重读�
 		"native-model-connection": { headers: { "x-fixture": "keep" }, nativeField: "keep", models: [{ id: "only-model", api: "anthropic-messages", baseUrl: "https://fixture.test/claude" }] },
 	};
 	await writeFile(MODELS_JSON_PATH, jsonSource({ providers }));
-	await writeFile(STATE_PATH, jsonSource({ version: 5, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} }));
+	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} }));
 	const ctx = { cwd: agentDir, modelRegistry: { async refresh() {} }, ui: { notify() {} } } as any;
 	const pi = { registerProvider() { assert.fail("不得接管原生接入"); } } as any;
 	for (const [id, original] of Object.entries(providers)) {

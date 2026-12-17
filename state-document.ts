@@ -21,7 +21,7 @@ import { RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts
 import { findPresetForApi } from "./presets/providers.ts";
 import { normalizeThinkingLevelMap } from "./presets/thinking.ts";
 import { isSensitiveHeaderName } from "./sensitive-redaction.ts";
-import { fromNativeBaseUrl, resolveRuntimeBaseUrl, validateRequestBaseUrl } from "./runtime-base-url.ts";
+import { fromNativeBaseUrl, validateRequestBaseUrl } from "./runtime-base-url.ts";
 import type {
 	ApiKind,
 	CompatSettings,
@@ -317,25 +317,10 @@ export function getProviderChangeWarnings(
 
 // ========== build：draft → stored ==========
 
-function stripLegacyModelHeaderProfile(model: StoredModel): StoredModel {
-	const {
-		clientHeaderProfile: _clientHeaderProfile,
-		requestHeaderProfileId: _requestHeaderProfileId,
-		customClientHeaders: _customClientHeaders,
-		...rest
-	} = model;
-	return rest;
-}
-
 function keepModelFieldsSupportedByApi(model: StoredModel, providerApi: ApiKind): StoredModel {
-	const normalized = stripLegacyModelHeaderProfile(model);
-	const effectiveApi = isApiKind(normalized.api) ? normalized.api : providerApi;
-	const next = effectiveApi === "openai-responses"
-		? normalized
-		: (() => {
-			const { openAIServiceTier: _openAIServiceTier, ...rest } = normalized;
-			return rest;
-		})();
+	const next = { ...model };
+	const effectiveApi = isApiKind(model.api) ? model.api : providerApi;
+	if (effectiveApi !== "openai-responses") delete next.openAIServiceTier;
 	const thinkingLevelMap = normalizeThinkingLevelMap(next.reasoning);
 	if (thinkingLevelMap) next.thinkingLevelMap = thinkingLevelMap;
 	else delete next.thinkingLevelMap;
@@ -496,8 +481,7 @@ export function createRequestHeaderProfileDraftFromStored(
 
 export function findRequestHeaderProfileProviders(document: StateDocument, profileId: string): string[] {
 	return Object.entries(document.providers)
-		.filter(([, provider]) => provider.managed && (provider.requestHeaderProfileId === profileId
-			|| provider.models.some((model) => model.requestHeaderProfileId === profileId)))
+		.filter(([, provider]) => provider.managed && provider.requestHeaderProfileId === profileId)
 		.map(([id]) => id);
 }
 
@@ -548,37 +532,12 @@ export function upsertRequestHeaderProfileInDocument(
 		for (const provider of Object.values(next.providers)) {
 			if (!provider.managed) continue;
 			if (provider.requestHeaderProfileId === oldProfileId) provider.requestHeaderProfileId = profileId;
-			for (const model of provider.models ?? []) {
-				if (model.requestHeaderProfileId === oldProfileId) model.requestHeaderProfileId = profileId;
-			}
 		}
 	}
 	next.requestHeaderProfiles[profileId] = {
 		name: draft.profileName.trim(),
 		headers: cloneStringRecord(draft.headers),
 	};
-	return next;
-}
-// [喵喵喵]: 早期版本只在注册时补全 baseUrl，models.json 里留下的是半成品（如 openai 缺 /v1）。
-// 插件未加载时 pi 会回落到 models.json 直接请求，因此需要把存量值一次性归一化。
-// 只处理受管理接入；原生接入的 baseUrl 不是本插件写的，不能代为改写。
-export function findProvidersNeedingBaseUrlNormalization(document: StateDocument): string[] {
-	return Object.entries(document.providers)
-		.filter(([, provider]) => provider.managed && provider.baseUrl)
-		.filter(([, provider]) => resolveRuntimeBaseUrl(provider.api, provider.baseUrl) !== provider.baseUrl)
-		.map(([providerId]) => providerId);
-}
-
-export function normalizeProviderBaseUrlsInDocument(
-	document: StateDocument,
-	providerIds: readonly string[],
-): StateDocument {
-	const next: StateDocument = cloneJson(document);
-	for (const providerId of providerIds) {
-		const provider = next.providers[providerId];
-		if (!provider?.managed || !provider.baseUrl) continue;
-		provider.baseUrl = resolveRuntimeBaseUrl(provider.api, provider.baseUrl);
-	}
 	return next;
 }
 
@@ -590,11 +549,6 @@ export function deleteRequestHeaderProfileFromDocument(document: StateDocument, 
 		if (provider.requestHeaderProfileId === profileId) {
 			provider.clientHeaderProfile = "recommended";
 			delete provider.requestHeaderProfileId;
-		}
-		for (const model of provider.models ?? []) {
-			if (model.requestHeaderProfileId !== profileId) continue;
-			model.clientHeaderProfile = "recommended";
-			delete model.requestHeaderProfileId;
 		}
 	}
 	return next;

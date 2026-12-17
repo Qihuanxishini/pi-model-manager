@@ -1,9 +1,9 @@
 // 将配置交给 Pi 构造原生 Provider，插件仅包装其请求传输。
 
 import { isDeepStrictEqual } from "node:util";
-import { ModelRuntime, type ExtensionAPI, type ExtensionContext, type ProviderConfig } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ModelRuntime, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { lazyStream, type Provider } from "@earendil-works/pi-ai";
-import { isBuiltinProviderId } from "./builtin-model-catalog.ts";
+import { createIsolatedModelRuntime, isBuiltinProviderId } from "./builtin-model-catalog.ts";
 import { resolveManagedModelApi } from "./model-request-headers.ts";
 import { mergeCompatSettings } from "./compat-settings.ts";
 import { formatUnknownError } from "./common.ts";
@@ -17,12 +17,6 @@ import type { StateDocument, StoredModel, StoredProvider, StoredRequestHeaderPro
 
 type ProviderModelConfig = NonNullable<ProviderConfig["models"]>[number];
 const REGISTERED_PROVIDERS = new Map<string, ProviderRegistration>();
-const emptyCredentialStore = {
-	async read() { return undefined; },
-	async list() { return []; },
-	async modify() { return undefined; },
-	async delete() {},
-};
 
 function buildProviderConfig(provider: StoredProvider): ProviderConfig {
 	const apiKey = provider.apiKey?.trim();
@@ -61,12 +55,8 @@ function createProviderRefreshSnapshot(
 	};
 }
 
-async function buildNativeProvider(providerId: string, provider: StoredProvider, config: ProviderConfig, signal?: AbortSignal): Promise<Provider> {
-	signal?.throwIfAborted();
-	// [喵喵喵]: 复用 Pi 的认证解析与多协议分派；临时 runtime 不读取用户认证或模型文件，也不刷新网络目录。
-	const runtime = await ModelRuntime.create({ credentials: emptyCredentialStore, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false, signal });
-	signal?.throwIfAborted();
-	runtime.registerProvider(providerId, config);
+function buildNativeProvider(runtime: ModelRuntime, providerId: string, provider: StoredProvider): Provider {
+	runtime.registerProvider(providerId, buildProviderConfig(provider));
 	const native = runtime.getProvider(providerId);
 	if (!native) throw new Error(t("无法构建接入：{providerId}", { providerId }));
 	return createProviderTransport(native, provider);
@@ -113,12 +103,12 @@ function createProviderRegistration(
 			);
 			if (isDeepStrictEqual(snapshot, refreshedSnapshot)) return;
 			const provider = snapshot.provider;
-			const config = provider?.managed && provider.models.length > 0
-				? buildProviderConfig(provider)
-				: undefined;
-			const next = provider && config
-				? await buildNativeProvider(providerId, provider, config, context.signal)
-				: undefined;
+			let next: Provider | undefined;
+			if (provider?.managed && provider.models.length > 0) {
+				const runtime = await createIsolatedModelRuntime({ signal: context.signal });
+				context.signal.throwIfAborted();
+				next = buildNativeProvider(runtime, providerId, provider);
+			}
 			if (context.signal.aborted) return;
 			// [喵喵喵]: 原生刷新保留 provider 实例；目录、认证和传输必须经同一次 generation 校验后切换，不另写模型缓存。
 			await context.publish({ update: () => { current = next; refreshedSnapshot = snapshot; } });
@@ -203,6 +193,7 @@ export async function reconcileProvider(
 	providerId: string,
 	provider: StoredProvider,
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile> = {},
+	getRuntime: () => Promise<ModelRuntime> = createIsolatedModelRuntime,
 ): Promise<void> {
 	// registerProvider 的 models 会整体替换目录；内置 provider 必须保留 Pi 已合成的完整目录。
 	if (!(await canRegisterManagedProvider(providerId, provider))) {
@@ -210,8 +201,7 @@ export async function reconcileProvider(
 		return;
 	}
 
-	const config = buildProviderConfig(provider);
-	const native = await buildNativeProvider(providerId, provider, config);
+	const native = buildNativeProvider(await getRuntime(), providerId, provider);
 	const initialSnapshot = createProviderRefreshSnapshot(
 		providerId,
 		{ [providerId]: provider },
@@ -232,6 +222,9 @@ async function reconcileAllFromState(
 	for (const providerId of REGISTERED_PROVIDERS.keys()) {
 		if (!activeProviderIds.has(providerId)) unregisterManagedProvider(pi, providerId);
 	}
+	// [喵喵喵]: Pi 重注册同名接入时会合并旧字段。只在本批不同 ID 间复用，跨批次和独立刷新均重新创建。
+	let runtime: ModelRuntime | undefined;
+	const getRuntime = async () => runtime ??= await createIsolatedModelRuntime();
 	for (const [providerId, provider] of Object.entries(document.providers)) {
 		try {
 			const registration = REGISTERED_PROVIDERS.get(providerId);
@@ -252,7 +245,7 @@ async function reconcileAllFromState(
 				}
 				continue;
 			}
-			await reconcileProvider(pi, providerId, provider, document.requestHeaderProfiles);
+			await reconcileProvider(pi, providerId, provider, document.requestHeaderProfiles, getRuntime);
 		} catch (error) {
 			warnings.push(`${providerId}: ${formatUnknownError(error)}`);
 		}

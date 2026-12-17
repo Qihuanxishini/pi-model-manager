@@ -58,10 +58,6 @@ export interface StoredModel {
 	contextWindow: number;
 	maxTokens: number;
 	cost: TokenCost;
-	/** 旧版模型级请求头字段，仅用于读取旧 state 后折叠到接入级。 */
-	clientHeaderProfile?: ClientHeaderProfileId;
-	requestHeaderProfileId?: string;
-	customClientHeaders?: Record<string, string>;
 	openAIServiceTier?: OpenAIServiceTier;
 	compat?: CompatSettings;
 }

@@ -1,8 +1,4 @@
-// Pi 内置模型 catalog 边界。
-//
-// [喵喵喵]: Pi 0.80.8 移除 AuthStorage 且目录运行时异步化，必须隔离读取内置目录 (2026-07-17)
-// 仅为读取 Pi 内置目录创建运行时，不读取用户 auth.json/models.json，
-// 也不允许目录读取触发模型网络请求。
+// Pi 内置模型目录与隔离运行时。
 
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ApiKind } from "./types.ts";
@@ -31,28 +27,21 @@ const SUPPORTED_API_KINDS = new Set<ApiKind>([
 ]);
 
 const emptyCredentialStore = {
-	async read(): Promise<undefined> {
-		return undefined;
-	},
-	async list(): Promise<readonly []> {
-		return [];
-	},
-	async modify(): Promise<undefined> {
-		return undefined;
-	},
-	async delete(): Promise<void> {
-		return undefined;
-	},
+	async read() { return undefined; },
+	async list() { return []; },
+	async modify() { return undefined; },
+	async delete() {},
 };
+
+/** 不读写用户认证和模型文件，不联网刷新目录。 */
+export function createIsolatedModelRuntime({ refreshOnCreate = false, signal }: { refreshOnCreate?: boolean; signal?: AbortSignal } = {}): Promise<ModelRuntime> {
+	return ModelRuntime.create({ credentials: emptyCredentialStore, modelsPath: null, allowModelNetwork: false, refreshOnCreate, signal });
+}
 
 let builtinCatalogPromise: Promise<BuiltinCatalog> | undefined;
 
 function getBuiltinCatalog(): Promise<BuiltinCatalog> {
-	builtinCatalogPromise ??= ModelRuntime.create({
-		credentials: emptyCredentialStore,
-		modelsPath: null,
-		allowModelNetwork: false,
-	}).then((runtime) => ({
+	builtinCatalogPromise ??= createIsolatedModelRuntime({ refreshOnCreate: true }).then((runtime) => ({
 		models: runtime.getModels().map((model) => ({
 			provider: String(model.provider),
 			api: String(model.api),

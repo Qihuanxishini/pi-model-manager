@@ -66,21 +66,6 @@ export function markProviderEntryAsPluginManaged(entry: ModelsJsonProviderEntry)
 	return next;
 }
 
-export function markManagedProvidersInDoc(
-	doc: ModelsJsonDocument,
-	providerIds: readonly string[],
-): ModelsJsonDocument {
-	let next = doc;
-	for (const providerId of providerIds) {
-		const entry = next.providers[providerId];
-		if (!entry || hasPluginManagedProviderMarker(entry)) continue;
-		if (next === doc) next = cloneJson(doc);
-		next.providers[providerId] = markProviderEntryAsPluginManaged(entry);
-	}
-	return next;
-}
-
-
 export interface ModelsJsonSnapshot {
 	document: ModelsJsonDocument;
 	source: string | undefined;

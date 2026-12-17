@@ -23,14 +23,13 @@ import {
 	resolveProviderCustomHeaders,
 } from "./presets/client-headers.ts";
 import { normalizeThinkingLevelMap } from "./presets/thinking.ts";
-import { fromNativeBaseUrl, resolveRuntimeBaseUrl, toNativeBaseUrl } from "./runtime-base-url.ts";
+import { fromNativeBaseUrl } from "./runtime-base-url.ts";
 import {
 	CONFIGURATION_TRANSACTION_PATH,
 	getStatePath as getMetadataStatePath,
 	readMetadataStateSnapshot,
 	type MetadataDocument,
 	type MetadataStateSnapshot,
-	type ParsedMetadataStateFile,
 } from "./state-metadata-store.ts";
 import type {
 	ApiKind,
@@ -45,10 +44,6 @@ import { ZERO_COST } from "./types.ts";
 
 const API_KINDS = new Set<ApiKind>(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]);
 const INPUT_KINDS = new Set<ModelInputKind>(["text", "image"]);
-
-function createEmptyStateDocument(): StateDocument {
-	return { version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {} };
-}
 
 function asApiKind(value: unknown): ApiKind | undefined {
 	return typeof value === "string" && API_KINDS.has(value as ApiKind) ? value as ApiKind : undefined;
@@ -147,14 +142,9 @@ function buildStoredModelFromModelsJson(
 	if (explicitApi) stored.api = explicitApi;
 	let modelBaseUrl = model.baseUrl ?? providerBaseUrl;
 	if (managed && model.baseUrl) {
-		modelBaseUrl = fromNativeBaseUrl(effectiveApi, model.baseUrl, modelMetadata?.anthropicApiRoot, metadata.version < 5);
+		modelBaseUrl = fromNativeBaseUrl(effectiveApi, model.baseUrl, modelMetadata?.anthropicApiRoot);
 	} else if (managed && effectiveApi !== providerApi) {
-		const inheritedBaseUrl = metadata.version < 5
-			? (providerApi === "anthropic-messages"
-				? toNativeBaseUrl(providerApi, providerBaseUrl).baseUrl
-				: resolveRuntimeBaseUrl(providerApi, providerNativeBaseUrl))
-			: providerNativeBaseUrl;
-		modelBaseUrl = fromNativeBaseUrl(effectiveApi, inheritedBaseUrl, modelMetadata?.anthropicApiRoot);
+		modelBaseUrl = fromNativeBaseUrl(effectiveApi, providerNativeBaseUrl, modelMetadata?.anthropicApiRoot);
 	}
 	if (model.baseUrl !== undefined || modelBaseUrl !== providerBaseUrl) stored.baseUrl = modelBaseUrl;
 	if (nativeHeaders) stored.headers = nativeHeaders;
@@ -172,7 +162,6 @@ async function buildStoredProviderFromModelsJson(
 	providerId: string,
 	entry: ModelsJsonProviderEntry,
 	metadata: MetadataDocument,
-	requirePluginManagedProviderMarker: boolean,
 ): Promise<StoredProvider | undefined> {
 	const rawModels = entry.models;
 	if (!rawModels) return undefined;
@@ -184,10 +173,9 @@ async function buildStoredProviderFromModelsJson(
 	if (!api || !nativeBaseUrl) return undefined;
 
 	const providerMetadata = metadata.providers[providerId];
-	const managed = metadata.managedProviderIds.includes(providerId)
-		&& (!requirePluginManagedProviderMarker || hasPluginManagedProviderMarker(entry));
+	const managed = metadata.managedProviderIds.includes(providerId) && hasPluginManagedProviderMarker(entry);
 	const baseUrl = managed
-		? fromNativeBaseUrl(api, nativeBaseUrl, providerMetadata?.anthropicApiRoot, metadata.version < 5)
+		? fromNativeBaseUrl(api, nativeBaseUrl, providerMetadata?.anthropicApiRoot)
 		: nativeBaseUrl;
 	const clientHeaderProfile = managed ? providerMetadata?.clientHeaderProfile ?? "recommended" : "disabled";
 	const customClientHeaders = managed && clientHeaderProfile === "custom"
@@ -243,16 +231,10 @@ async function buildStoredProviderFromModelsJson(
 export async function buildStateDocumentFromModelsJson(
 	document: ModelsJsonDocument,
 	metadata: MetadataDocument,
-	requirePluginManagedProviderMarker = false,
 ): Promise<StateDocument> {
 	const providers: StateDocument["providers"] = {};
 	for (const [providerId, entry] of Object.entries(document.providers)) {
-		const provider = await buildStoredProviderFromModelsJson(
-			providerId,
-			entry,
-			metadata,
-			requirePluginManagedProviderMarker,
-		);
+		const provider = await buildStoredProviderFromModelsJson(providerId, entry, metadata);
 		if (provider) providers[providerId] = provider;
 	}
 	return {
@@ -263,22 +245,6 @@ export async function buildStateDocumentFromModelsJson(
 			.map(([providerId]) => providerId),
 		requestHeaderProfiles: metadata.requestHeaderProfiles,
 	};
-}
-
-export async function buildStateDocumentFromSources(
-	modelsDocument: ModelsJsonDocument,
-	metadataFile: ParsedMetadataStateFile,
-): Promise<StateDocument> {
-	const state = await buildStateDocumentFromModelsJson(
-		modelsDocument,
-		metadataFile.metadata,
-		metadataFile.requirePluginManagedProviderMarker,
-	);
-	for (const [providerId, provider] of Object.entries(metadataFile.legacyProviders)) {
-		if (!state.providers[providerId]) state.providers[providerId] = provider;
-		if (!state.managedProviderIds.includes(providerId)) state.managedProviderIds.push(providerId);
-	}
-	return state;
 }
 
 export interface StateSourceSnapshot {
@@ -310,15 +276,11 @@ export async function tryReadStateSnapshot(): Promise<StateSourceSnapshot | unde
 export async function readState(): Promise<StateDocument> {
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const snapshot = await tryReadStateSnapshot();
-		if (snapshot) return buildStateDocumentFromSources(snapshot.models.document, snapshot.metadata);
+		if (snapshot) return buildStateDocumentFromModelsJson(snapshot.models.document, snapshot.metadata.metadata);
 		if (attempt < 2) await delay(10);
 	}
 	throw new Error(t("models.json/state.json 正在事务更新或持续变化；请稍后重试。"));
 }
 export function getStatePath(): string {
 	return getMetadataStatePath();
-}
-
-export function createEmptyState(): StateDocument {
-	return createEmptyStateDocument();
 }

@@ -115,16 +115,10 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 			const modelsPath = await writeStateFixture(state);
 			const { STATE_PATH } = await import("../state-metadata-store.ts");
 			const savedModels = JSON.parse(await readFile(modelsPath, "utf8"));
-			const savedMetadata = JSON.parse(await readFile(STATE_PATH, "utf8"));
-			savedModels.providers.claude.models[0].headers = { "Anthropic-Beta": "old-generated-beta" };
+			const savedMetadata = await readFile(STATE_PATH, "utf8");
 			savedModels.providers.codex.models[0].thinkingLevelMap = { high: "medium", max: null };
 			savedModels.providers.codex.modelOverrides = { "gpt-5.2": { thinkingLevelMap: { high: "medium", max: null } } };
-			savedMetadata.version = 5;
-			savedMetadata.models[`claude/${claude.models[0]!.id}`] = { ...savedMetadata.models[`claude/${claude.models[0]!.id}`], generatedClientHeaders: { "anthropic-beta": "old-generated-beta" } };
-			savedMetadata.models["claude/edited-beta"] = { generatedClientHeaders: { "anthropic-beta": "old-generated-beta" } };
-			savedMetadata.clientHeaderCaptures = { "codex-cli": { capturedAt: "fixture", headers: { "user-agent": "stale-capture" } } };
 			await writeFile(modelsPath, JSON.stringify(savedModels));
-			await writeFile(STATE_PATH, JSON.stringify(savedMetadata));
 			const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false, refreshOnCreate: false });
 			const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
 			let hookMode: "none" | "override" | "delete" = "none";
@@ -151,17 +145,14 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 			const resourceLoader = new DefaultResourceLoader({ cwd: agentDir, agentDir, settingsManager, extensionFactories: httpProxyEnabled ? [headerHook, extension] : [extension, headerHook], noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true });
 			await resourceLoader.reload();
 			assert.deepEqual(resourceLoader.getExtensions().errors, []);
-			delete savedModels.providers.claude.models[0].headers;
 			for (const config of Object.values(savedModels.providers) as any[]) {
 				for (const model of config.models) model.thinkingLevelMap = {
 					minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
 				};
 			}
 			savedModels.providers.codex.modelOverrides["gpt-5.2"].thinkingLevelMap = { ...savedModels.providers.codex.models[0].thinkingLevelMap };
-			assert.deepEqual(JSON.parse(await readFile(modelsPath, "utf8")), savedModels, "迁移仅清理已认领的旧 beta 并同步完整档位，不改用户覆盖或其它模型字段");
-			const migrated = JSON.parse(await readFile(STATE_PATH, "utf8"));
-			assert.equal(migrated.models[`claude/${claude.models[0]!.id}`]?.generatedClientHeaders, undefined);
-			assert.equal(migrated.clientHeaderCaptures, undefined);
+			assert.deepEqual(JSON.parse(await readFile(modelsPath, "utf8")), savedModels, "启动仅同步完整档位，不改用户覆盖或其它模型字段");
+			assert.equal(await readFile(STATE_PATH, "utf8"), savedMetadata);
 			const manager = SessionManager.inMemory(agentDir);
 			const { session } = await createAgentSession({ cwd: agentDir, agentDir, modelRuntime: runtime, model: runtime.getModel("claude", claude.models[0]!.id)!, resourceLoader, settingsManager, sessionManager: manager, tools: [] });
 			const errors: string[] = [];

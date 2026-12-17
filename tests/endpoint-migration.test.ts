@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import test, { after, beforeEach } from "node:test";
 import type { StateDocument, StoredProvider } from "../types.ts";
 
@@ -10,7 +10,7 @@ const { STATE_DIR, STATE_PATH, serializeMetadataState } = await import("../state
 const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
 const { readState, buildStateDocumentFromModelsJson } = await import("../state-store.ts");
 const { buildSynchronizedModelsDocument } = await import("../models-json-sync.ts");
-const { migrateManagedConfiguration, persistManagedConfiguration } = await import("../configuration-persistence.ts");
+const { syncManagedThinkingMaps, persistManagedConfiguration } = await import("../configuration-persistence.ts");
 const { createProviderDraftFromStored, upsertProviderInDocument } = await import("../state-document.ts");
 const { appendUrlPath, resolveRuntimeBaseUrl } = await import("../runtime-base-url.ts");
 
@@ -40,11 +40,11 @@ function fixture() {
 			external: { api: "anthropic-messages", baseUrl: "https://external.test/v1", models: [{ id: "external", unknown: true }] },
 		},
 	};
-	const metadata = { version: 4, managedProviderIds: ["anthropic", "mixed", "external"], providers: { anthropic: { clientHeaderProfile: "disabled" }, mixed: { clientHeaderProfile: "disabled" } }, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} };
+	const metadata = { version: 6, managedProviderIds: ["anthropic", "mixed", "external"], providers: { anthropic: { clientHeaderProfile: "disabled" }, mixed: { clientHeaderProfile: "disabled" } }, models: {}, requestHeaderProfiles: {} };
 	return { models, metadata };
 }
 
-test("旧 Anthropic 路径、独立端点和混合协议在迁移后保真，且备份完整、迁移幂等", async () => {
+test("启动检查不改写 Anthropic、独立端点和混合协议的原生地址", async () => {
 	const { models, metadata } = fixture();
 	const modelsSource = json(models);
 	const metadataSource = json(metadata);
@@ -52,36 +52,17 @@ test("旧 Anthropic 路径、独立端点和混合协议在迁移后保真，且
 	await writeFile(STATE_PATH, metadataSource);
 	const before = await readState();
 	assert.equal(before.providers.anthropic!.baseUrl, "https://gateway.test/anthropic/v1");
-	assert.equal(before.providers.anthropic!.models[1]!.baseUrl, "https://other.test/custom/v1");
+	assert.equal(before.providers.anthropic!.models[1]!.baseUrl, "https://other.test/custom/v1/v1");
 	assert.equal(before.providers.anthropic!.models[2]!.baseUrl, "https://gateway.test/anthropic");
 	assert.equal(before.providers.mixed!.models[1]!.baseUrl, "https://gateway.test/gateway/v1/v1");
 	assert.equal(before.providers.external!.managed, false);
 
-	assert.equal(await migrateManagedConfiguration(), true);
-	const afterState = await readState();
-	assert.deepEqual(afterState, before);
-	const savedSource = await readFile(MODELS_JSON_PATH, "utf8");
-	const saved = JSON.parse(savedSource);
-	assert.equal(saved.providers.anthropic.baseUrl, "https://gateway.test/anthropic");
-	assert.equal(saved.providers.anthropic.models[1].baseUrl, "https://other.test/custom");
-	assert.equal(saved.providers.anthropic.models[2].baseUrl, "https://gateway.test/anthropic");
-	assert.equal(saved.providers.mixed.models[1].baseUrl, "https://gateway.test/gateway/v1");
-	assert.deepEqual(saved.providers.external, models.providers.external);
-	assert.equal(saved.providers.anthropic.models[1].modelExtension, 2);
-	assert.equal(saved.rootExtension, "preserve");
-	const savedMetadata = await readFile(STATE_PATH, "utf8");
-	assert.equal(JSON.parse(savedMetadata).version, 6);
-	const backups = (await readdir(STATE_DIR)).filter((name) => name.startsWith("configuration-v6-"));
-	assert.equal(backups.length, 1);
-	const backup = JSON.parse(await readFile(join(STATE_DIR, backups[0]!), "utf8"));
-	assert.equal(backup.modelsJson.oldSource, modelsSource);
-	assert.equal(backup.metadataState.oldSource, metadataSource);
-	assert.equal(await migrateManagedConfiguration(), false);
-	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), savedSource);
-	assert.equal(await readFile(STATE_PATH, "utf8"), savedMetadata);
+	assert.equal(await syncManagedThinkingMaps(), false);
+	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), modelsSource);
+	assert.equal(await readFile(STATE_PATH, "utf8"), metadataSource);
 });
 
-test("任意局部保存也先升级旧地址表示，再以同一事务写入当前元数据", async () => {
+test("仅保存私有元数据时不改写原生地址", async () => {
 	const { models, metadata } = fixture();
 	await writeFile(MODELS_JSON_PATH, json(models));
 	await writeFile(STATE_PATH, json(metadata));
@@ -92,7 +73,7 @@ test("任意局部保存也先升级旧地址表示，再以同一事务写入�
 		return { document, changedProviderIds: [], removedProviderIds: [] };
 	});
 	assert.deepEqual((await readState()).providers, before.providers);
-	assert.equal(JSON.parse(await readFile(STATE_PATH, "utf8")).version, 6);
+	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), json(models));
 });
 
 function createState(baseUrl: string): StateDocument {
@@ -109,7 +90,7 @@ test("Anthropic API 根地址读写往返保真，标准路径原生可用，自
 		const state = createState(apiRoot);
 		const source = buildSynchronizedModelsDocument(state, { providers: {} });
 		const metadata = JSON.parse(serializeMetadataState(state));
-		const loaded = await buildStateDocumentFromModelsJson(source, metadata, true);
+		const loaded = await buildStateDocumentFromModelsJson(source, metadata);
 		assert.deepEqual(loaded, state);
 		assert.deepEqual(buildSynchronizedModelsDocument(loaded, source), source);
 		assert.equal(serializeMetadataState(loaded), serializeMetadataState(state));

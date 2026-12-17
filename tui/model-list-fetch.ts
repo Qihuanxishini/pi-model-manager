@@ -1,7 +1,8 @@
 // 从上游 API 拉取模型列表（OpenAI / Anthropic / Google）。
 // 整次发现共享一个 10 秒 AbortSignal，并限制响应体、模型数量与终端不安全字符。
 
-import { ModelRuntime, type ProviderConfig } from "@earendil-works/pi-coding-agent";
+import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { createIsolatedModelRuntime } from "../builtin-model-catalog.ts";
 import { formatUnknownError } from "../common.ts";
 import { t } from "../i18n.ts";
 import { openTemporaryLocalProxyRoute, type TemporaryLocalProxyRoute } from "../local-proxy-service.ts";
@@ -15,23 +16,6 @@ import { extractValidatedModelIds, readBoundedResponseText } from "./model-list-
 const MODEL_LIST_TIMEOUT_MS = 10_000;
 const TEMP_PROVIDER_ID = "pi-model-manager-fetch";
 const TEMP_MODEL_ID = "__model_list_probe__";
-
-// 临时 runtime 只解析本次表单中的认证，不得读取或写入用户认证文件。
-const emptyCredentialStore = {
-	async read(): Promise<undefined> {
-		return undefined;
-	},
-	async list(): Promise<readonly []> {
-		return [];
-	},
-	async modify(): Promise<undefined> {
-		return undefined;
-	},
-	async delete(): Promise<void> {
-		return undefined;
-	},
-};
-
 
 function throwIfAborted(signal: AbortSignal): void {
 	if (!signal.aborted) return;
@@ -85,12 +69,7 @@ async function resolveFetchAuth(
 		}],
 	};
 
-	const runtime = await waitWithSignal(ModelRuntime.create({
-		credentials: emptyCredentialStore,
-		modelsPath: null,
-		allowModelNetwork: false,
-		refreshOnCreate: false,
-	}), signal);
+	const runtime = await waitWithSignal(createIsolatedModelRuntime({ signal }), signal);
 	runtime.registerProvider(TEMP_PROVIDER_ID, providerConfig);
 	const model = runtime.getModel(TEMP_PROVIDER_ID, TEMP_MODEL_ID);
 	if (!model) throw new Error(t("临时模型注册失败，无法解析模型列表认证"));

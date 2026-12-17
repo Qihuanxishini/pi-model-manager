@@ -70,18 +70,23 @@ class WorkbenchController {
 		await action();
 	}
 
-	private async enterProvider(id: string): Promise<void> {
+	private async selectProvider(id: string) {
 		await this.refreshState();
-		if (!this.state.providers[id]) throw new Error(t("接入配置已不存在：{providerId}", { providerId: id }));
+		const provider = this.state.providers[id];
+		if (!provider) throw new Error(t("接入配置已不存在：{providerId}", { providerId: id }));
 		this.providerId = id;
+		return provider;
+	}
+
+	private async enterProvider(id: string): Promise<void> {
+		await this.selectProvider(id);
 		this.section = "models";
 		this.window.focusContent();
 	}
 
-	private openProvider(): void {
-		const provider = this.state.providers[this.providerId];
-		if (!provider) return;
-		this.edit = { kind: "provider", draft: createProviderDraftFromStored(this.providerId, provider), originalId: this.providerId, baseline: "", keyVisible: false };
+	private async openProvider(id = this.providerId): Promise<void> {
+		const provider = await this.selectProvider(id);
+		this.edit = { kind: "provider", draft: createProviderDraftFromStored(id, provider), originalId: id, baseline: "", keyVisible: false };
 		this.markBaseline();
 		this.window.focusContent();
 	}
@@ -354,6 +359,7 @@ class WorkbenchController {
 		});
 		page.actions = [
 			{ key: "n", label: t("新建接入"), run: () => this.createProvider() },
+			{ key: "e", label: t("编辑接入"), requiresSelection: true, run: () => this.openProvider(this.window.selectedRow()!) },
 			{ key: "d", label: t("删除"), requiresSelection: true, run: () => this.removeProvider(this.window.selectedRow()!) },
 			{ key: "h", label: t("请求头"), run: () => { this.section = "headers"; this.window.focusContent(); } },
 			{ key: "l", label: ui("语言", "Language"), run: () => this.language() },

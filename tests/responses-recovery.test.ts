@@ -19,9 +19,9 @@ async function seed(enabled = true) {
 		api: "openai-responses", baseUrl: "https://recovery.invalid/v1", piModelManager: { managed: true },
 		models: [{ id: "gpt-5.2" }, { id: "unaffected" }],
 	} } }));
-	await writeFile(STATE_PATH, JSON.stringify({ version: 5, managedProviderIds: ["gateway"], providers: {
+	await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: ["gateway"], providers: {
 		gateway: { openAIResponsesAutoRecoveryEnabled: enabled },
-	}, models: {}, requestHeaderProfiles: {}, clientHeaderCaptures: {} }));
+	}, models: {}, requestHeaderProfiles: {} }));
 	invalidateStateCache();
 }
 
