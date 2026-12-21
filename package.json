@@ -78,9 +78,9 @@
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": ">=0.85.1",
-    "@earendil-works/pi-coding-agent": ">=0.87.0",
-    "@earendil-works/pi-tui": ">=0.75.0"
+    "@earendil-works/pi-ai": ">=1.10.0 <2",
+    "@earendil-works/pi-coding-agent": ">=1.10.0 <2",
+    "@earendil-works/pi-tui": ">=1.10.0 <2"
   },
   "dependencies": {
     "minimatch": "^11.0.9",

@@ -125,7 +125,8 @@ class WorkbenchController {
 			? resolveProviderCustomHeaders(draft, this.state.requestHeaderProfiles)
 			: {};
 		const signature = JSON.stringify([
-			draft.api, draft.baseUrl, draft.apiKey, draft.authHeader, draft.headers ?? null,
+			draft.api, draft.baseUrl, draft.apiKey, draft.authHeader,
+			draft.providerManaged, draft.providerHeaders, draft.modelHeaders,
 			draft.clientHeaderProfile, draft.requestHeaderProfileId ?? "", customClientHeaders,
 			draft.httpProxyEnabled, draft.httpProxyUrl,
 		]);
@@ -413,7 +414,7 @@ class WorkbenchController {
 			const providers = this.profileUsage.get(id) ?? [];
 			return {
 				id, label: profile.name, searchText: `${id} ${profile.name} ${Object.keys(profile.headers).join(" ")}`,
-				format: (width) => formatHeaderProfileListRow(id, profile, providers.length, width),
+				format: (width: number) => formatHeaderProfileListRow(id, profile, providers.length, width),
 				description: `${id} · ${profile.name}\n${ui("使用接入", "Used by")}: ${providers.join(" · ") || ui("无", "None")}\n${Object.keys(profile.headers).join(", ")}`,
 				activate: () => this.openHeader(id),
 				actions: [{ key: "d", label: t("删除"), run: () => this.removeHeader(id) }],

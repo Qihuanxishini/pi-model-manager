@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { minimatch } from "minimatch";
 import { atomicWriteText } from "./atomic-write.ts";
-import { cloneJson, formatUnknownError, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
+import { cloneJson, copyNativeModelOptions, formatUnknownError, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
 import { withConfigurationLock } from "./configuration-lock.ts";
 import { readStableTextFileSnapshot } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
@@ -79,8 +79,7 @@ function buildModelsJsonModelEntry(
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>,
 	existing?: ModelsJsonModelEntry,
 ): ModelsJsonModelEntry {
-	const next: ModelsJsonModelEntry = existing ? { ...existing } : { id: model.id };
-	next.id = model.id;
+	const next: ModelsJsonModelEntry = { ...existing, id: model.id, ...copyNativeModelOptions(model) };
 	if (model.name) next.name = model.name;
 	else delete next.name;
 	if (model.api) next.api = model.api;

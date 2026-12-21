@@ -268,10 +268,10 @@ async function refreshRegistryAfterPersistence(
 	const warnings: string[] = [];
 	try {
 		const result = await ctx.modelRegistry.refresh({ allowNetwork: false });
-		const errors = [...(result?.errors?.values() ?? [])].map(formatUnknownError);
-		const loadError = ctx.modelRegistry.getError?.();
+		const errors = [...result.errors.values()].map(formatUnknownError);
+		const loadError = ctx.modelRegistry.getError();
 		if (loadError) errors.push(loadError);
-		if (result?.aborted) errors.push(t("模型目录刷新已取消"));
+		if (result.aborted) errors.push(t("模型目录刷新已取消"));
 		if (errors.length) throw new Error([...new Set(errors)].join("; "));
 	} catch (error) {
 		warnings.push(t("models.json/state.json 已写入，但当前会话 registry 重载失败：{error}。可执行 /reload 重试。", { error: formatUnknownError(error) }));

@@ -2,13 +2,13 @@
 
 English · [简体中文](./README.md)
 
-[![Pi](https://img.shields.io/badge/Pi-%3E%3D0.87.0-6f42c1)](https://github.com/earendil-works/pi)
+[![Pi](https://img.shields.io/badge/Pi-%3E%3D1.10.0%20%3C2-6f42c1)](https://github.com/earendil-works/pi)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/pi-model-manager?color=2f81f7)](https://www.npmjs.com/package/pi-model-manager)
 
 A TUI model and provider manager for [Pi](https://github.com/earendil-works/pi). It keeps Pi's native `models.json` as the single source of truth for model configuration while adding provider/model editing, client-header identities, proxy routing, and protocol compatibility controls.
 
-> This extension requires Pi `>=0.87.0` and Node.js `22.x >=22.21.0` or `>=24.5.0`. Configuration locking on Windows requires PowerShell 7 (`pwsh`). Provider proxies are not supported under Bun.
+> This extension requires Pi `>=1.10.0 <2` and Node.js `22.x >=22.21.0` or `>=24.5.0`. Configuration locking on Windows requires PowerShell 7 (`pwsh`). Provider proxies are not supported under Bun.
 
 ## Management window
 
@@ -233,12 +233,10 @@ Additional considerations:
 
 | Component | Requirement |
 | --- | --- |
-| `@earendil-works/pi-coding-agent` | `>=0.87.0` |
-| `@earendil-works/pi-ai` | `>=0.85.1` |
-| `@earendil-works/pi-tui` | `>=0.75.0` |
+| `@earendil-works/pi-coding-agent` | `>=1.10.0 <2` |
+| `@earendil-works/pi-ai` | `>=1.10.0 <2` |
+| `@earendil-works/pi-tui` | `>=1.10.0 <2` |
 | Runtime mode | `/model-manager` requires the Pi TUI |
-
-Pi `0.87.0` is the API floor for `agent_before_settle`, not a claim of compatibility verified across every release. Current real-host checks target Pi `1.7.0`; earlier releases have not been individually verified.
 
 The TUI copy defaults to Simplified Chinese; press `L` on the dashboard to switch to English.
 
@@ -253,7 +251,7 @@ pi -e .
 
 Pi loads the TypeScript entry point directly; no separate build step is required. Do not commit `state.json`, `bootstrap-meta.json`, `node_modules`, or request-capture data.
 
-Tests have separate stub and real-host entry points. The current real-host verification baseline is Pi `1.7.0`:
+Tests have separate stub and real-host entry points. The current real-host verification baseline is Pi `1.10.0`:
 
 ```bash
 npm test
@@ -262,7 +260,7 @@ PI_TEST_RUNTIME_ROOT="/path/to/node_modules/@earendil-works/pi-coding-agent" npm
 
 `npm test` uses test stubs and skips real-host cases. `test:runtime` runs only `tests/*-wire.test.ts`, covering the complete built-in provider guard and protocol transport. Set `PI_TEST_RUNTIME_ROOT` to the installed Pi package directory; use a `C:/...` path in Windows Git Bash. These tests use local responses and fake credentials without calling external model services.
 
-Host-provided packages declare minimum requirements in `peerDependencies`, matching the compatibility table above. Runtime modules are supplied by Pi.
+Host-provided packages declare their supported version range in `peerDependencies`, matching the compatibility table above. Runtime modules are supplied by Pi.
 
 Inspect the public package contents with:
 

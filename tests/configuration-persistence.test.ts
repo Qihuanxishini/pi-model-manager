@@ -30,6 +30,11 @@ after(async () => {
 	await rm(agentDir, { recursive: true, force: true });
 });
 
+const modelRegistry = {
+	async refresh() { return { aborted: false, errors: new Map() }; },
+	getError: () => undefined,
+};
+
 function jsonSource(value: unknown): string {
 	return `${JSON.stringify(value, null, 2)}\n`;
 }
@@ -226,7 +231,9 @@ test("真实 Model 持久化事务只更新目标节点并刷新 registry", asyn
 		modelRegistry: {
 			refresh: async () => {
 				refreshCount += 1;
+				return modelRegistry.refresh();
 			},
+			getError: modelRegistry.getError,
 		},
 	} as any;
 	await persistModelConfiguration(ctx, (latest) => {
@@ -260,7 +267,7 @@ test("仅保存 Metadata 时保持 models.json 原始文本不变", async () => 
 	};
 	await writeFile(MODELS_JSON_PATH, modelsSource, "utf8");
 	await writeFile(STATE_PATH, jsonSource(metadata), "utf8");
-	const ctx = { modelRegistry: { refresh: async () => undefined } } as any;
+	const ctx = { modelRegistry } as any;
 
 	await persistManagedConfiguration(ctx, (latest) => {
 		const document = structuredClone(latest);
@@ -320,7 +327,7 @@ test("内置 Codex 只在运行时派生，保存保留显式头且不复制接�
 		models: [{ id: "provider-ua" }, { id: "model-ua" }, { id: "explicit-version" }],
 	} } }));
 	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: ["codex"], providers: {}, models: {}, requestHeaderProfiles: {} }));
-	const ctx = { modelRegistry: { async refresh() {} } } as any;
+	const ctx = { modelRegistry } as any;
 	await persistManagedConfiguration(ctx, (latest) => {
 		const document = structuredClone(latest);
 		const provider = document.providers.codex!;
@@ -374,7 +381,7 @@ test("定点保存保留自定义头来源和用户显式头，更新方案不�
 		models: Object.fromEntries(models.map(({ id }) => [`custom/${id}`, { generatedClientHeaders: oldHeaders }])),
 		requestHeaderProfiles: { own: { name: "Own", headers: oldHeaders } },
 	}));
-	const ctx = { modelRegistry: { async refresh() {} } } as any;
+	const ctx = { modelRegistry } as any;
 	await persistModelConfiguration(ctx, (latest) => {
 		latest.providers.custom!.models[0]!.name = "Edited";
 		return { document: latest, changedProviderIds: ["custom"], removedProviderIds: [] };
@@ -442,7 +449,7 @@ test("未列 models 的原生接入仍占用 ID，新建接入拒写", async () 
 test("providers 类型损坏拒绝事务且保留原文，字段缺失仍允许初始化", async () => {
 	const metadataSource = jsonSource({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} });
 	await writeFile(STATE_PATH, metadataSource);
-	const ctx = { modelRegistry: { async refresh() {} } } as any;
+	const ctx = { modelRegistry } as any;
 	for (const providers of [null, [{ id: "keep" }], "keep", false, 7]) {
 		const source = jsonSource({ providers, rootExtension: "keep" });
 		await writeFile(MODELS_JSON_PATH, source);
@@ -462,7 +469,7 @@ test("空接入保存、重读及删除末模型后仍保留连接配置", async
 	const { createProviderDraft } = await import("../state-document.ts");
 	const { saveProviderConfiguration, deleteModelConfiguration } = await import("../model-mutations.ts");
 	const draft = { ...createProviderDraft(), providerId: "empty-connection", providerName: "Empty connection", baseUrl: "https://fixture.test/v1", apiKey: "$FIXTURE_PROVIDER_KEY" };
-	const ctx = { cwd: agentDir, modelRegistry: { async refresh() {} }, ui: { notify() {} } } as any;
+	const ctx = { cwd: agentDir, modelRegistry, ui: { notify() {} } } as any;
 	const pi = { registerProvider() { assert.fail("空接入不应注册为可聊天模型"); } } as any;
 	await saveProviderConfiguration(pi, ctx, draft, undefined);
 	const expected = (await readState()).providers[draft.providerId]!;
@@ -488,7 +495,7 @@ test("原生接入仅在末模型声明连接信息时，删除后仍可重读�
 	};
 	await writeFile(MODELS_JSON_PATH, jsonSource({ providers }));
 	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} }));
-	const ctx = { cwd: agentDir, modelRegistry: { async refresh() {} }, ui: { notify() {} } } as any;
+	const ctx = { cwd: agentDir, modelRegistry, ui: { notify() {} } } as any;
 	const pi = { registerProvider() { assert.fail("不得接管原生接入"); } } as any;
 	for (const [id, original] of Object.entries(providers)) {
 		const before = (await readState()).providers[id]!;

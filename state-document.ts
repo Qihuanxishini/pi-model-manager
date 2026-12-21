@@ -10,7 +10,7 @@
 //     （由调用方从 catalog 边界传入，避免本纯函数模块依赖 Pi 运行时 API）
 
 import { validateHeaderName, validateHeaderValue } from "node:http";
-import { cloneJson, cloneStringRecord, hasStringRecordEntries, trimOrFallback } from "./common.ts";
+import { cloneJson, cloneStringRecord, copyNativeModelOptions, hasStringRecordEntries, trimOrFallback } from "./common.ts";
 import {
 	getConfigValueEnvVarNames,
 	getSingleConfigValueEnvVarName,
@@ -408,6 +408,7 @@ export function buildModelFromDraft(
 		contextWindow: draft.contextWindow,
 		maxTokens: draft.maxTokens,
 		cost: cloneJson(existing?.cost) ?? { ...ZERO_COST },
+		...copyNativeModelOptions(existing),
 	};
 	if (existing?.api) next.api = existing.api;
 	if (existing?.baseUrl) next.baseUrl = existing.baseUrl;

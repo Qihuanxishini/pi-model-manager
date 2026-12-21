@@ -388,6 +388,10 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 			const id = `wire-${api}`;
 			const hostname = api === "openai-completions" ? "api.deepseek.com" : "gateway.invalid";
 			const config = provider(api, `http://${hostname}/xxx`);
+			if (api === "openai-responses") {
+				config.models[0]!.samplingParams = { top_p: 0.9, temperature: 0.2 };
+				config.models[0]!.samplingParamsByThinkingLevel = { high: { temperature: 0.7 } };
+			}
 			config.headers = { "X-Remove-Provider": "remove", "X-Provider-Override": "configured" };
 			config.models[0]!.headers = { "X-Remove-Model": "remove", "X-Model-Route": "$PI_WIRE_MODEL_ROUTE" };
 			const untouched = structuredClone(config);
@@ -434,6 +438,11 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 			if (api === "anthropic-messages") {
 				assert.equal(path, "/xxx/messages");
 				assert.equal(request.headers["anthropic-beta"], "user-beta,interleaved-thinking-2025-05-14");
+			}
+			if (api === "openai-responses") {
+				const body = request.body as any;
+				assert.equal(body.top_p, 0.9);
+				assert.equal(body.temperature, 0.7);
 			}
 			if (api === "openai-completions") {
 				const body = request.body as any;
@@ -485,7 +494,10 @@ test("真实 Pi：Google 全档位按用户选择直传，不按模型 ID 或档
 		pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (id: string) => runtime.unregisterProvider(id) };
 		const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 		for (const httpProxyEnabled of [false, true]) {
-			await reconcileProvider(pi, id, { ...config, httpProxyEnabled, httpProxyUrl: localUrl });
+			// [喵喵喵]: Pi 注册后会异步刷新，必须先持久化同一份代理配置，否则后续请求会切回直连。
+			const stored = { ...config, httpProxyEnabled, httpProxyUrl: localUrl };
+			await writeStateFixture({ version: 2, providers: { [id]: stored }, managedProviderIds: [id], requestHeaderProfiles: {} });
+			await reconcileProvider(pi, id, stored);
 			const model = runtime.getModel(id, config.models[0]!.id)!;
 			assert.deepEqual(getSupportedThinkingLevels(model), ["off", ...levels]);
 			if (!httpProxyEnabled) {
@@ -527,6 +539,28 @@ test("真实 Pi：Google 全档位按用户选择直传，不按模型 ID 或档
 				assert.equal(captured.at(-1).generationConfig.maxOutputTokens, nativeCap);
 				assert.equal(captured.at(-1).generationConfig.temperature, 0.42);
 			}
+			for (const returnReplacement of [false, true]) {
+				const requests: Request[] = [];
+				const hookFetch: typeof fetch = (input, init) => {
+					const request = new Request(input, init);
+					requests.push(request);
+					assert.equal(new URL(request.url).hostname, "127.0.0.1");
+					return fetch(request);
+				};
+				const custom = await runtime.streamSimple(model, context as any, {
+					...(returnReplacement ? { reasoning: "high" as const } : {}),
+					onPayload(payload: any, requestModel) {
+						assert.equal(requestModel.baseUrl, config.baseUrl);
+						const httpOptions = { fetch: hookFetch };
+						if (returnReplacement) return { ...payload, config: { ...payload.config, httpOptions } };
+						payload.config.httpOptions = httpOptions;
+					},
+				}).result();
+				assert.equal(custom.stopReason, "stop", custom.errorMessage);
+				assert.equal(requests.length, 1);
+				assert.equal(new URL(requests[0]!.url).origin === localUrl, !httpProxyEnabled);
+				if (httpProxyEnabled) assert.equal(requests[0]!.redirect, "manual");
+			}
 			const restricted = { ...model, thinkingLevelMap: { xhigh: null } };
 			const xhigh = await runtime.streamSimple(restricted, context as any, { reasoning: "xhigh" }).result();
 			assert.equal(xhigh.stopReason, "stop", xhigh.errorMessage);
@@ -554,6 +588,8 @@ test("真实 Pi：Google 全档位按用户选择直传，不按模型 ID 或档
 		unregisterManagedProvider(pi, id);
 		config.models[0]!.id = "gemini-2.5-flash";
 		config.models[0]!.thinkingLevelMap = normalizeThinkingLevelMap(true);
+		await writeStateFixture({ version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {} });
+		await runtime.refresh({ allowNetwork: false });
 		await reconcileProvider(pi, id, config);
 		const legacyNamedModel = runtime.getModel(id, config.models[0]!.id)!;
 		assert.deepEqual(getSupportedThinkingLevels(legacyNamedModel), ["off", ...levels]);
@@ -610,7 +646,9 @@ test("真实 Pi：Gemini 草稿地址转换后经保存重载，发现与聊天�
 		const reloadedPi = { registerProvider: (native: any) => reloaded.registerNativeProvider(native), unregisterProvider: (id: string) => reloaded.unregisterProvider(id) } as any;
 		try {
 			for (const httpProxyEnabled of [false, true]) {
-				await reconcileProvider(reloadedPi, id, { ...stored, httpProxyEnabled, httpProxyUrl: localUrl });
+				const routed = { ...stored, httpProxyEnabled, httpProxyUrl: localUrl };
+				await writeStateFixture({ ...state, providers: { [id]: routed } });
+				await reconcileProvider(reloadedPi, id, routed);
 				const discovery = await fetchModelIds({ ...draft, baseUrl: stored.baseUrl, httpProxyEnabled, httpProxyUrl: localUrl });
 				assert.deepEqual(discovery, { status: "loaded", modelIds: ["gemini-2.5-flash"] });
 				const model = reloaded.getModel(id, config.models[0]!.id)!;

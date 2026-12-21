@@ -5,7 +5,7 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import { getBuiltinProviderDefaults } from "./builtin-model-catalog.ts";
-import { cloneJson, cloneStringRecord, hasStringRecordEntries, isObjectRecord } from "./common.ts";
+import { cloneJson, cloneStringRecord, copyNativeModelOptions, hasStringRecordEntries, isObjectRecord } from "./common.ts";
 import { readStableTextFileSnapshot } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
 import {
@@ -138,6 +138,7 @@ function buildStoredModelFromModelsJson(
 		contextWindow: model.contextWindow && model.contextWindow > 0 ? model.contextWindow : 128000,
 		maxTokens: model.maxTokens && model.maxTokens > 0 ? model.maxTokens : 16000,
 		cost: readModelCost(model),
+		...copyNativeModelOptions(model),
 	};
 	if (explicitApi) stored.api = explicitApi;
 	let modelBaseUrl = model.baseUrl ?? providerBaseUrl;

@@ -67,7 +67,7 @@ test("仅保存私有元数据时不改写原生地址", async () => {
 	await writeFile(MODELS_JSON_PATH, json(models));
 	await writeFile(STATE_PATH, json(metadata));
 	const before = await readState();
-	await persistManagedConfiguration({ modelRegistry: { refresh: async () => undefined } } as any, (latest) => {
+	await persistManagedConfiguration({ modelRegistry: { refresh: async () => ({ aborted: false, errors: new Map() }), getError: () => undefined } } as any, (latest) => {
 		const document = structuredClone(latest);
 		document.requestHeaderProfiles.new = { name: "New", headers: { "x-test": "value" } };
 		return { document, changedProviderIds: [], removedProviderIds: [] };

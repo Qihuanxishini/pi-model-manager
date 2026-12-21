@@ -10,13 +10,13 @@ import { join } from "node:path";
 import { cloneJson, isObjectRecord, stripJsonNoise } from "./common.ts";
 import { readStableTextFileSnapshot, type FileSignature } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
-import type { TokenCost } from "./types.ts";
+import type { NativeModelOptions, TokenCost } from "./types.ts";
 
 export const MODELS_JSON_PATH = join(getAgentDir(), "models.json");
 
 // ========== schema ==========
 
-export interface ModelsJsonModelEntry {
+export interface ModelsJsonModelEntry extends NativeModelOptions {
 	id: string;
 	name?: string;
 	api?: string;

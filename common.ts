@@ -2,6 +2,8 @@
 // 与 pi-model-add/common.ts 等价；后续 step 不再依赖旧插件。
 
 import { t } from "./i18n.ts";
+import type { NativeModelOptions } from "./types.ts";
+
 export function isObjectRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -43,6 +45,18 @@ export function parseStringRecordJson(source: string, label: string): Record<str
 		entries.push([trimmedKey, value]);
 	}
 	return Object.fromEntries(entries);
+}
+
+/** 只复制由 Pi 消费、表单不编辑的原生模型选项，不展开插件元数据。 */
+export function copyNativeModelOptions(model?: NativeModelOptions): NativeModelOptions {
+	const options: NativeModelOptions = {};
+	if (isObjectRecord(model?.inputLimits)) options.inputLimits = cloneJson(model.inputLimits);
+	if (isObjectRecord(model?.promptCache)) options.promptCache = cloneJson(model.promptCache);
+	if (isObjectRecord(model?.samplingParams)) options.samplingParams = cloneJson(model.samplingParams);
+	if (isObjectRecord(model?.samplingParamsByThinkingLevel)) {
+		options.samplingParamsByThinkingLevel = cloneJson(model.samplingParamsByThinkingLevel);
+	}
+	return options;
 }
 
 export function stringifyJson(value: unknown): string {

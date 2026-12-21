@@ -209,6 +209,31 @@ test("模型独有的连接与成本扩展在普通编辑后保真，支持 BOM 
 	assert.deepEqual(saved.providers.managed!.models![0]!.cost, source.providers.managed!.models![0]!.cost);
 });
 
+test("模型改名后从空文档重建也保留 Pi 原生限额、缓存、采样和图片价格", async () => {
+	const native = {
+		inputLimits: { maxRequestBytes: 8000000, images: { maxPerRequest: 3, resize: { maxWidth: 1600 } } },
+		promptCache: { short: 300, long: 3600 },
+		samplingParams: { temperature: 0, top_p: 0.95 },
+		samplingParamsByThinkingLevel: { off: { temperature: 0.1 }, high: { temperature: 0.8 } },
+	};
+	const model = { ...createModel("before"), ...native, reasoning: true };
+	model.cost.imageOutput = 3;
+	const source: ModelsJsonDocument = { providers: { managed: {
+		api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true }, models: [model],
+	} } };
+	const metadata = createEmptyMetadata();
+	metadata.managedProviderIds = ["managed"];
+	const state = await buildStateDocumentFromModelsJson(source, metadata);
+	const provider = state.providers.managed!;
+	const draft = createModelDraftFromStoredModel("managed", provider, provider.models[0]!);
+	draft.modelId = "after";
+	const updated = upsertModelInDocument(state, draft, { replacedModelId: "before" });
+	const rebuilt = buildSynchronizedModelsDocument(updated, { providers: {} }).providers.managed!.models![0]!;
+	assert.equal(rebuilt.id, "after");
+	assert.equal(rebuilt.cost?.imageOutput, 3);
+	for (const [key, value] of Object.entries(native)) assert.deepEqual(rebuilt[key], value, key);
+});
+
 test("模型重命名同步覆盖项并拒绝覆盖目标已有配置", async () => {
 	const source = createSource();
 	source.providers.managed!.modelOverrides = { edited: { maxTokens: 1000 }, untouched: { name: "keep" } };

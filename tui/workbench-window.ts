@@ -220,14 +220,15 @@ export class ModelManagerWindow implements Component, Focusable {
 	}
 
 	private finishEdit(): boolean {
-		if (!this.editing) return true;
-		const { component, row, pair } = this.editing;
+		const editing = this.editing;
+		if (!editing) return true;
+		const { component, row, pair } = editing;
 		try {
 			if (pair) row.pair!.apply(pair.name.getValue(), pair.value.getValue());
 			else row.edit!.apply(component instanceof native.Editor ? component.getExpandedText() : component.getValue());
 			this.editing = undefined;
 			return true;
-		} catch (error) { this.editing.error = formatUnknownError(error); return false; }
+		} catch (error) { editing.error = formatUnknownError(error); return false; }
 	}
 
 	handleInput(data: string): void {

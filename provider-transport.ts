@@ -112,7 +112,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 	}));
 	const proxyUrl = provider.httpProxyEnabled ? getProviderHttpProxyUrl(provider) : undefined;
 
-	const wrap = (stream: Provider["streamSimple"], simple: boolean): Provider["streamSimple"] => (model, context, options) => lazyStream(model, async () => {
+	const wrap = (stream: Provider["streamSimple"], simple: boolean): Provider["streamSimple"] => (model, context, options = {}) => lazyStream(model, async () => {
 		const endpoint = endpoints.get(model.id);
 		if (!endpoint || endpoint.api !== model.api) throw new Error(t("请求模型不属于当前接入配置：{modelId}", { modelId: model.id }));
 		validateRequestBaseUrl(endpoint.baseUrl);
@@ -161,31 +161,18 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 				const { "user-agent": userAgent, ...headers } = options.headers;
 				options = { ...options, headers: { ...headers, "User-Agent": userAgent } };
 			}
-			if (!proxyUrl) return stream(upstreamModel, context, options);
-			const route = await openTemporaryLocalProxyRoute(native.id, endpoint.baseUrl, proxyUrl);
-			try {
-				// [喵喵喵]: Google 不支持请求级 fetch，只有发送副本使用本地地址；其模型能力判断基于模型 ID。
-				const result = stream({ ...upstreamModel, baseUrl: route.url }, context, options);
-				void result.result().then(() => route.close(), () => route.close());
-				return result;
-			} catch (error) {
-				route.close();
-				throw error;
-			}
-		}
-		if (model.api !== "openai-completions" && model.api !== "openai-responses" && model.api !== "anthropic-messages") {
+		} else if (model.api !== "openai-completions" && model.api !== "openai-responses" && model.api !== "anthropic-messages") {
 			if (proxyUrl) throw new Error(t("该协议尚不支持接入级代理：{api}", { api: model.api }));
 			return stream(upstreamModel, context, options);
 		}
-		const usesCodexHeaders = endpoint.profile === "codex-cli";
+		const usesCodexHeaders = model.api !== "google-generative-ai" && endpoint.profile === "codex-cli";
 		if (!proxyUrl
 			&& !usesCodexHeaders
 			&& model.api !== "anthropic-messages"
 			&& !(model.api === "openai-responses" && provider.openAIResponsesStreamCompletionMode === "terminal-event")) {
 			return stream(upstreamModel, context, options);
 		}
-		const fetchImpl = options?.fetch ?? globalThis.fetch;
-		const transportFetch: typeof fetch = async (input, init) => {
+		const wrapFetch = (fetchImpl: typeof fetch): typeof fetch => async (input, init) => {
 			let request = new Request(input, init);
 			if (model.api === "anthropic-messages") {
 				const url = new URL(request.url);
@@ -244,7 +231,22 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 			}
 			return response;
 		};
-		return stream(upstreamModel, context, { ...options, fetch: transportFetch });
+		const onPayload = options.onPayload;
+		if (model.api === "google-generative-ai" && proxyUrl && onPayload) {
+			// [喵喵喵]: Google SDK 优先使用单次请求的 httpOptions.fetch；钩子替换它时也必须经过代理。
+			options.onPayload = async (payload, requestModel) => {
+				const replacement = await onPayload(payload, requestModel);
+				const params = replacement === undefined ? payload : replacement;
+				if (!isObjectRecord(params) || !isObjectRecord(params.config)) return replacement;
+				const { httpOptions } = params.config;
+				if (!isObjectRecord(httpOptions) || typeof httpOptions.fetch !== "function") return replacement;
+				return { ...params, config: {
+					...params.config,
+					httpOptions: { ...httpOptions, fetch: wrapFetch(httpOptions.fetch as typeof fetch) },
+				} };
+			};
+		}
+		return stream(upstreamModel, context, { ...options, fetch: wrapFetch(options.fetch ?? globalThis.fetch) });
 	});
 
 	return {

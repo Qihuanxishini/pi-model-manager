@@ -4,6 +4,8 @@
 //   *Draft   → TUI 编辑器中可变中间态
 //   *Outcome → 异步流程结果联合类型
 
+import type { Api, Model } from "@earendil-works/pi-ai";
+
 // ========== 基础枚举 ==========
 
 export type ApiKind = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
@@ -36,6 +38,7 @@ export interface TokenCost {
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
+	imageOutput?: number;
 	tiers?: TokenCostTier[];
 }
 
@@ -44,7 +47,11 @@ export interface StoredRequestHeaderProfile {
 	headers: Record<string, string>;
 }
 
-export interface StoredModel {
+export type NativeModelOptions = Pick<Model<Api>,
+	"inputLimits" | "promptCache" | "samplingParams" | "samplingParamsByThinkingLevel"
+>;
+
+export interface StoredModel extends NativeModelOptions {
 	id: string;
 	/** 保留显式模型级配置；即使当前值与 provider 相同，也不能丢失其独立来源。 */
 	api?: string;

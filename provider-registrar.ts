@@ -1,12 +1,12 @@
 // 将配置交给 Pi 构造原生 Provider，插件仅包装其请求传输。
 
 import { isDeepStrictEqual } from "node:util";
-import type { ExtensionAPI, ExtensionContext, ModelRuntime, ProviderConfig } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ModelRuntime, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { lazyStream, type Provider } from "@earendil-works/pi-ai";
 import { createIsolatedModelRuntime, isBuiltinProviderId } from "./builtin-model-catalog.ts";
 import { resolveManagedModelApi } from "./model-request-headers.ts";
 import { mergeCompatSettings } from "./compat-settings.ts";
-import { formatUnknownError } from "./common.ts";
+import { copyNativeModelOptions, formatUnknownError } from "./common.ts";
 import { t } from "./i18n.ts";
 import { removeProviderLocalProxyRoutes } from "./local-proxy-service.ts";
 import { mergeModelRequestHeaders } from "./presets/client-headers.ts";
@@ -15,7 +15,7 @@ import { readCachedState } from "./state-cache.ts";
 import { resolveRuntimeBaseUrl } from "./runtime-base-url.ts";
 import type { StateDocument, StoredModel, StoredProvider, StoredRequestHeaderProfile } from "./types.ts";
 
-type ProviderModelConfig = NonNullable<ProviderConfig["models"]>[number];
+type ProviderChatModelConfig = Extract<ProviderModelConfig, { type?: "chat" }>;
 const REGISTERED_PROVIDERS = new Map<string, ProviderRegistration>();
 
 function buildProviderConfig(provider: StoredProvider): ProviderConfig {
@@ -127,20 +127,21 @@ function resolveModelRuntimeBaseUrl(provider: StoredProvider, model: StoredModel
 	return resolveRuntimeBaseUrl(resolveManagedModelApi(model.api, provider.api), model.baseUrl);
 }
 
-function buildModelConfig(provider: StoredProvider, model: StoredModel): ProviderModelConfig {
+function buildModelConfig(provider: StoredProvider, model: StoredModel): ProviderChatModelConfig {
 	return {
 		id: model.id,
 		name: model.name ?? model.id,
-		api: model.api as ProviderModelConfig["api"],
+		api: model.api,
 		baseUrl: resolveModelRuntimeBaseUrl(provider, model),
 		reasoning: model.reasoning,
 		thinkingLevelMap: model.thinkingLevelMap,
 		input: model.input,
 		cost: model.cost,
+		...copyNativeModelOptions(model),
 		contextWindow: model.contextWindow,
 		maxTokens: model.maxTokens,
 		headers: model.headers,
-		compat: mergeCompatSettings(provider.compat, model.compat) as ProviderModelConfig["compat"],
+		compat: mergeCompatSettings(provider.compat, model.compat) as ProviderChatModelConfig["compat"],
 	};
 }
 

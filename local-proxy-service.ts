@@ -127,7 +127,10 @@ function createProxyAgent(protocol: string, proxyUrl: string): http.Agent {
 			callback?.(error, connectedSocket);
 		});
 		// [喵喵喵]: 原生代理 TLS 不自动发送 SNI；握手前设置代理域名，不能误用上游目标域名。
-		if (proxyServername && socket instanceof TLSSocket) socket.setServername(proxyServername);
+		if (proxyServername && socket instanceof TLSSocket) {
+			// [喵喵喵]: Node 提供该方法，但 @types/node 未声明，补充局部类型而不改变握手行为。
+			(socket as TLSSocket & { setServername(name: string): void }).setServername(proxyServername);
+		}
 		if (pending && socket && signal) {
 			signal.addEventListener("abort", abort, { once: true });
 			socket.once("close", cleanup);

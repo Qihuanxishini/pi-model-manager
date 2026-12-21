@@ -232,7 +232,13 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		const modelsPath = join(agentDir, "models.json");
 		await writeFile(modelsPath, JSON.stringify({ providers: {} }));
 		let failRegistry = true;
-		const ctx = { cwd: agentDir, modelRegistry: { async refresh() { if (failRegistry) throw new Error("fixture-registry-refresh-failure"); } }, ui: {
+		const ctx = { cwd: agentDir, modelRegistry: {
+			async refresh() {
+				if (failRegistry) throw new Error("fixture-registry-refresh-failure");
+				return { aborted: false, errors: new Map() };
+			},
+			getError: () => undefined,
+		}, ui: {
 			notify() {}, async custom(factory: (...args: any[]) => ModelManagerWindow) { window = factory(tui, theme, {}, () => {}); },
 		} } as any;
 		await runWorkbench({ registerProvider() { throw new Error("fixture-provider-refresh-failure"); } } as any, ctx);
