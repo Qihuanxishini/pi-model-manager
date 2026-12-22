@@ -6,7 +6,7 @@ import { cloneJson, isObjectRecord, stringifyJson, stripJsonNoise } from "./comm
 import { readStableTextFileSnapshot, type FileSignature } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
 import { getGeneratedCustomHeaders } from "./model-request-headers.ts";
-import type { ModelsJsonDocument } from "./models-json-manager.ts";
+import { isChatModelEntry, type ModelsJsonDocument } from "./models-json-manager.ts";
 import { mergeModelRequestHeaders, RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts";
 import { toNativeBaseUrl } from "./runtime-base-url.ts";
 import type {
@@ -233,7 +233,7 @@ export function serializeMetadataState(state: StateDocument, source?: HeaderSnap
 		metadata.managedProviderIds.push(providerId);
 		const providerMetadata = extractProviderMetadata(provider);
 		if (Object.keys(providerMetadata).length > 0) metadata.providers[providerId] = providerMetadata;
-		const persistedModels = new Map(source?.models.providers[providerId]?.models?.map((model) => [model.id, model]));
+		const persistedModels = new Map(source?.models.providers[providerId]?.models?.filter(isChatModelEntry).map((model) => [model.id, model]));
 		for (const model of provider.models) {
 			const fullId = `${providerId}/${model.id}`;
 			const modelMetadata = extractModelMetadata(model, provider, state);

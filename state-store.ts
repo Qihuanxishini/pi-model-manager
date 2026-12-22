@@ -11,6 +11,7 @@ import { t } from "./i18n.ts";
 import {
 	getModelsJsonPath,
 	hasPluginManagedProviderMarker,
+	isChatModelEntry,
 	readModelsJsonSnapshot,
 	type ModelsJsonDocument,
 	type ModelsJsonSnapshot,
@@ -164,8 +165,8 @@ async function buildStoredProviderFromModelsJson(
 	entry: ModelsJsonProviderEntry,
 	metadata: MetadataDocument,
 ): Promise<StoredProvider | undefined> {
-	const rawModels = entry.models;
-	if (!rawModels) return undefined;
+	if (!entry.models) return undefined;
+	const rawModels = entry.models.filter(isChatModelEntry);
 
 	const firstModel = rawModels[0];
 	const builtInDefaults = await getBuiltinProviderDefaults(providerId);
@@ -207,6 +208,8 @@ async function buildStoredProviderFromModelsJson(
 		clientHeaderProfile,
 		models,
 	};
+	const nonChatModelCount = entry.models.length - rawModels.length;
+	if (nonChatModelCount) provider.nonChatModelCount = nonChatModelCount;
 	if (entry.apiKey) provider.apiKey = entry.apiKey;
 	if (entry.authHeader !== undefined) provider.authHeader = entry.authHeader;
 	if (entry.headers !== undefined) provider.headers = cloneJson(entry.headers);

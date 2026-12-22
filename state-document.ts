@@ -285,7 +285,10 @@ export function getProviderChangeWarnings(
 	draft: ProviderDraft,
 ): string[] {
 	if (!current) return [];
-	const affected = current.models?.length ?? 0;
+	const sharedConnectionChanged = current.baseUrl !== draft.baseUrl.trim()
+		|| (current.apiKey ?? "") !== draft.apiKey.trim()
+		|| (current.authHeader ?? false) !== draft.authHeader;
+	const affected = current.models.length + (sharedConnectionChanged ? current.nonChatModelCount ?? 0 : 0);
 	if (affected === 0) return [];
 	const changes: string[] = [];
 	if ((current.baseUrl ?? "") !== draft.baseUrl.trim()) changes.push("Base URL");

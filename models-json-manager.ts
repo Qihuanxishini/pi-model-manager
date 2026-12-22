@@ -32,6 +32,10 @@ export interface ModelsJsonModelEntry extends NativeModelOptions {
 	[key: string]: unknown;
 }
 
+export function isChatModelEntry(model: ModelsJsonModelEntry): boolean {
+	return model.type === undefined || model.type === "chat";
+}
+
 export interface ModelsJsonProviderEntry {
 	name?: string;
 	baseUrl?: string;
@@ -149,7 +153,7 @@ export function setModelInDoc(
 	if (!provider) throw new Error(t("models.json 中不存在接入：{providerId}", { providerId }));
 	let replaced = false;
 	const models = (provider.models ?? []).flatMap((current) => {
-		if (current.id !== model.id && current.id !== replacedModelId) return [current];
+		if (!isChatModelEntry(current) || (current.id !== model.id && current.id !== replacedModelId)) return [current];
 		if (replaced) return [];
 		replaced = true;
 		return [model];
@@ -169,7 +173,7 @@ export function renameModelInDoc(
 	if (oldModelId === newModelId) return next;
 	const provider = next.providers[providerId];
 	if (!provider) throw new Error(t("models.json 中不存在接入：{providerId}", { providerId }));
-	const models = provider.models ?? [];
+	const models = (provider.models ?? []).filter(isChatModelEntry);
 	const source = models.find((model) => model.id === oldModelId);
 	if (!source) throw new Error(t("models.json 中不存在待重命名模型：{fullId}", { fullId: `${providerId}/${oldModelId}` }));
 	if (models.some((model) => model.id === newModelId)) {
@@ -194,6 +198,6 @@ export function deleteModelInDoc(
 	const next = cloneJson(doc);
 	const provider = next.providers[providerId];
 	if (!provider) return next;
-	provider.models = (provider.models ?? []).filter((m) => m.id !== modelId);
+	provider.models = (provider.models ?? []).filter((m) => !isChatModelEntry(m) || m.id !== modelId);
 	return next;
 }

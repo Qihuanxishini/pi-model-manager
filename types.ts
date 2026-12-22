@@ -92,6 +92,8 @@ export interface StoredProvider {
 	/** 仅在跨资源、item ID 或加密状态错误后剥离旧 item ID 并重试一次，完整保留推理内容。 */
 	openAIResponsesAutoRecoveryEnabled?: boolean;
 	models: StoredModel[];
+	/** [喵喵喵]: 仅用于接入级提示，非对话模型的原始定义始终留在 models.json。 */
+	nonChatModelCount?: number;
 }
 
 export interface StateDocument {

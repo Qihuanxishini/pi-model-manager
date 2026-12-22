@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renameModelInDoc, type ModelsJsonDocument } from "../models-json-manager.ts";
-import { buildModelFromDraft, createModelDraftFromStoredModel, upsertModelInDocument } from "../state-document.ts";
+import { buildModelFromDraft, createModelDraftFromStoredModel, createProviderDraftFromStored, getProviderChangeWarnings, upsertModelInDocument } from "../state-document.ts";
 import { stripJsonNoise } from "../common.ts";
 import { createEmptyMetadata } from "../state-metadata-store.ts";
 import { buildStateDocumentFromModelsJson } from "../state-store.ts";
@@ -261,4 +261,65 @@ test("Provider 级同步不改写未列入目标集合的原生 Provider", () =>
 
 	const next = buildSynchronizedModelsDocument(state, source, [], ["managed"]);
 	assert.deepEqual(next.providers.external, externalBefore);
+});
+
+test("同 ID 非对话模型在读取、编辑、改名、删除与接入级同步后完整保留", async () => {
+	const imageEntry = { id: "shared", type: "image", api: "openrouter-images", output: ["image"], keepImage: true };
+	const classifierEntry = { id: "shared", type: "classifier", api: "typesafe-system-one", keepClassifier: 1 };
+	const source: ModelsJsonDocument = {
+		providers: {
+			mixed: {
+				api: "openai-responses",
+				baseUrl: "https://mixed.test/v1",
+				apiKey: "fixture-key",
+				piModelManager: { managed: true },
+				models: [
+					imageEntry,
+					{ id: "shared", name: "Chat Before", keepChat: "yes" },
+					classifierEntry,
+				],
+			},
+		},
+	};
+	const metadata = createEmptyMetadata();
+	metadata.managedProviderIds = ["mixed"];
+
+	const state = await buildStateDocumentFromModelsJson(source, metadata);
+	const provider = state.providers.mixed!;
+	assert.deepEqual(provider.models.map((m) => m.id), ["shared"]);
+	assert.equal(provider.nonChatModelCount, 2);
+
+	const providerDraft = createProviderDraftFromStored("mixed", provider);
+	providerDraft.baseUrl = "https://changed.test/v1";
+	assert.match(getProviderChangeWarnings(provider, providerDraft).join("\n"), /3/);
+
+	const renamedDoc = renameModelInDoc(source, "mixed", "shared", "chat-renamed");
+	assert.deepEqual(renamedDoc.providers.mixed!.models![0], imageEntry);
+	assert.equal(renamedDoc.providers.mixed!.models![1]!.id, "chat-renamed");
+	assert.deepEqual(renamedDoc.providers.mixed!.models![2], classifierEntry);
+
+	const modelDraft = createModelDraftFromStoredModel("mixed", provider, provider.models[0]!);
+	modelDraft.modelId = "chat-renamed";
+	modelDraft.modelName = "Chat After";
+	const updatedState = upsertModelInDocument(state, modelDraft, { replacedModelId: "shared" });
+
+	const targeted = buildModelsDocumentWithSynchronizedModel(updatedState, renamedDoc, "mixed", "chat-renamed", "shared");
+	assert.deepEqual(targeted.providers.mixed!.models![0], imageEntry);
+	assert.equal(targeted.providers.mixed!.models![1]!.name, "Chat After");
+	assert.equal(targeted.providers.mixed!.models![1]!.keepChat, "yes");
+	assert.deepEqual(targeted.providers.mixed!.models![2], classifierEntry);
+
+	const providerSynced = buildSynchronizedModelsDocument(updatedState, renamedDoc, [], ["mixed"]);
+	assert.deepEqual(providerSynced.providers.mixed!.models![0], imageEntry);
+	assert.equal(providerSynced.providers.mixed!.models![1]!.id, "chat-renamed");
+	assert.deepEqual(providerSynced.providers.mixed!.models![2], classifierEntry);
+
+	const emptyChatState = createState(createProvider([]));
+	emptyChatState.providers.mixed = { ...provider, models: [] };
+	delete emptyChatState.providers.managed;
+	emptyChatState.managedProviderIds = ["mixed"];
+	const afterDelete = buildModelsDocumentWithoutModel(emptyChatState, source, "mixed", "shared");
+	assert.deepEqual(afterDelete.providers.mixed!.models, [imageEntry, classifierEntry]);
+	assert.equal(afterDelete.providers.mixed!.api, "openai-responses");
+	assert.equal(afterDelete.providers.mixed!.baseUrl, "https://mixed.test/v1");
 });

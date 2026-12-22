@@ -23,6 +23,7 @@ import { t } from "./i18n.ts";
 import {
 	deleteModelInDoc,
 	deleteProviderInDoc,
+	isChatModelEntry,
 	markProviderEntryAsPluginManaged,
 	setModelInDoc,
 	setProviderInDoc,
@@ -125,13 +126,18 @@ function buildModelsJsonProviderEntry(
 	else delete next.compat;
 	if (provider.modelOverrides) next.modelOverrides = cloneJson(provider.modelOverrides);
 	else delete next.modelOverrides;
-	const existingModels = new Map((existing?.models ?? []).map((model) => [model.id, model]));
-	next.models = provider.models.map((model) => buildModelsJsonModelEntry(
-		provider,
-		model,
-		requestHeaderProfiles,
-		existingModels.get(model.id),
-	));
+	// [喵喵喵]: 接入级保存只替换对话条目，保留其他类型的原始字段和相对位置。
+	const pending = new Map(provider.models.map((model) => [model.id, model]));
+	next.models = (existing?.models ?? []).flatMap((entry) => {
+		if (!isChatModelEntry(entry)) return [entry];
+		const model = pending.get(entry.id);
+		if (!model) return [];
+		pending.delete(entry.id);
+		return [buildModelsJsonModelEntry(provider, model, requestHeaderProfiles, entry)];
+	});
+	for (const model of pending.values()) {
+		next.models.push(buildModelsJsonModelEntry(provider, model, requestHeaderProfiles));
+	}
 	return markProviderEntryAsPluginManaged(next);
 }
 
@@ -170,6 +176,7 @@ export function normalizeManagedThinkingMaps(source: ModelsJsonDocument, state: 
 		let changed = false;
 		let overrides = entry.modelOverrides;
 		const models = entry.models.map((model) => {
+			if (!isChatModelEntry(model)) return model;
 			const override = entry.modelOverrides?.[model.id];
 			const reasoning = isObjectRecord(override) && typeof override.reasoning === "boolean" ? override.reasoning : model.reasoning;
 			const map = normalizeThinkingLevelMap(reasoning ?? false);
@@ -202,7 +209,7 @@ export function buildModelsDocumentWithSynchronizedModel(
 	const model = provider.models.find((candidate) => candidate.id === modelId);
 	if (!model) throw new Error(t("模型不存在：{fullId}", { fullId: `${providerId}/${modelId}` }));
 	const sourceModel = sourceDocument.providers[providerId]?.models?.find(
-		(candidate) => candidate.id === modelId || candidate.id === replacedModelId,
+		(candidate) => isChatModelEntry(candidate) && (candidate.id === modelId || candidate.id === replacedModelId),
 	);
 	const entry = buildModelsJsonModelEntry(
 		provider,
@@ -223,8 +230,8 @@ export function buildModelsDocumentWithoutModel(
 	if (!provider) throw new Error(t("接入不存在：{providerId}", { providerId }));
 	const next = deleteModelInDoc(sourceDocument, providerId, modelId);
 	const entry = next.providers[providerId];
-	if (entry?.models?.length === 0) {
-		// [喵喵喵]: 原生接入可仅在模型上声明连接信息；删除末模型后须保留空接入的读取依据，不接管其他字段。
+	if (entry?.models && !entry.models.some(isChatModelEntry)) {
+		// [喵喵喵]: 删除最后一个对话模型后仍要能读回接入，不能从剩余的其他类型推断连接信息。
 		entry.api ??= provider.api;
 		entry.baseUrl ??= provider.managed ? toNativeBaseUrl(provider.api, provider.baseUrl).baseUrl : provider.baseUrl;
 	}

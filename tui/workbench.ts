@@ -247,11 +247,14 @@ class WorkbenchController {
 		const provider = this.state.providers[id];
 		if (!provider) return;
 		const displayName = getProviderDisplayName(id, provider);
-		const modelCount = provider.models.length;
+		const modelCount = provider.models.length + (provider.nonChatModelCount ?? 0);
 		const subject = displayName === id ? id : `${displayName} (${id})`;
-		const message = modelCount > 0
-			? t("连同删除其下全部 {count} 个模型，连接与认证配置一并移除。", { count: modelCount })
-			: t("仅移除该接入点及连接配置（其下暂无模型）。");
+		const message = provider.nonChatModelCount
+			? ui(`共删除 ${modelCount} 个模型（含列表外的 ${provider.nonChatModelCount} 个非对话模型），并移除连接与认证配置。`,
+				`Deletes all ${modelCount} models, including ${provider.nonChatModelCount} non-chat models not listed here, along with connection and auth settings.`)
+			: modelCount > 0
+				? t("连同删除其下全部 {count} 个模型，连接与认证配置一并移除。", { count: modelCount })
+				: t("仅移除该接入点及连接配置（其下暂无模型）。");
 		const confirmLabel = modelCount > 0
 			? t("确认删除接入点及 {count} 个模型", { count: modelCount })
 			: t("确认删除接入点配置");
@@ -383,7 +386,9 @@ class WorkbenchController {
 		}));
 		page.tableHeader = (width) => formatModelListHeader(provider, width, columns);
 		page.searchable = true;
-		page.empty = ui("接入已保留，暂无模型 · 按 A 添加", "Connection kept, no models yet · Press A to add");
+		page.empty = provider.nonChatModelCount
+			? ui("暂无对话模型 · 按 A 添加", "No chat models yet · Press A to add")
+			: ui("接入已保留，暂无模型 · 按 A 添加", "Connection kept, no models yet · Press A to add");
 		page.actions = [
 			{ key: "a", label: t("添加模型"), run: () => this.openModel() },
 			{ key: "e", label: t("编辑接入"), run: () => this.openProvider() },
