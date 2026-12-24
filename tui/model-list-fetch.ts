@@ -11,24 +11,16 @@ import { buildModelRequestHeaders } from "../model-request-headers.ts";
 import { appendUrlPath, resolveRuntimeBaseUrl, validateRequestBaseUrl } from "../runtime-base-url.ts";
 import { isSensitiveHeaderName, redactSensitiveText } from "../sensitive-redaction.ts";
 import type { ApiKind, ClientHeaderProfileId, ModelListFetchOutcome } from "../types.ts";
-import { extractValidatedModelIds, readBoundedResponseText } from "./model-list-validation.ts";
+import { extractValidatedModelIds, nextModelPageCursor, readBoundedResponseText, waitWithSignal } from "./model-list-validation.ts";
 
 const MODEL_LIST_TIMEOUT_MS = 10_000;
+const MAX_MODEL_LIST_PAGES = 100;
 const TEMP_PROVIDER_ID = "pi-model-manager-fetch";
 const TEMP_MODEL_ID = "__model_list_probe__";
 
 function throwIfAborted(signal: AbortSignal): void {
 	if (!signal.aborted) return;
 	throw signal.reason instanceof Error ? signal.reason : new Error(t("模型发现已取消"));
-}
-
-function waitWithSignal<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-	if (signal.aborted) return Promise.reject(signal.reason);
-	return new Promise<T>((resolve, reject) => {
-		const abort = () => reject(signal.reason instanceof Error ? signal.reason : new Error(t("模型发现已取消")));
-		signal.addEventListener("abort", abort, { once: true });
-		operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-	});
 }
 
 interface ResolvedFetchAuth {
@@ -108,6 +100,27 @@ async function openProxyRouteWithSignal(
 	}
 }
 
+async function requestModelPage(
+	url: URL,
+	headers: Record<string, string>,
+	signal: AbortSignal,
+	redactionSecrets: readonly string[],
+	budget: { bytes: number },
+): Promise<unknown> {
+	throwIfAborted(signal);
+	// [喵喵喵]: 直连也不能自动跳转；fetch 跨域只会剥离部分标准认证头，不会剥离 x-api-key / x-goog-api-key。
+	const response = await fetch(url, { headers, signal, redirect: "manual" });
+	const text = await readBoundedResponseText(response, signal, budget);
+	if (!response.ok) {
+		const reason = response.status === 401 || response.status === 403 ? t("认证失败，请检查 API key 和认证头")
+			: response.status === 404 ? t("模型列表接口不存在，可继续手动添加模型")
+			: response.status === 429 ? t("模型列表请求被限流，请稍后重试")
+			: response.status >= 500 ? t("模型列表上游服务异常") : t("模型列表请求失败");
+		throw new Error(`${reason} (HTTP ${response.status}): ${redactSensitiveText(text, redactionSecrets).slice(0, 240)}`);
+	}
+	return JSON.parse(text);
+}
+
 async function requestModelIds(
 	url: string,
 	headers: Record<string, string>,
@@ -122,21 +135,22 @@ async function requestModelIds(
 		temporaryProxyRoute = proxyConfig
 			? await openProxyRouteWithSignal(proxyConfig, url, signal)
 			: undefined;
-		// [喵喵喵]: 直连也不能自动跳转；fetch 跨域只会剥离部分标准认证头，不会剥离 x-api-key / x-goog-api-key。
-		const response = await fetch(temporaryProxyRoute?.url ?? url, {
-			headers,
-			signal,
-			redirect: "manual",
-		});
-		const text = await readBoundedResponseText(response, signal);
-		if (!response.ok) {
-			const reason = response.status === 401 || response.status === 403 ? t("认证失败，请检查 API key 和认证头")
-				: response.status === 404 ? t("模型列表接口不存在，可继续手动添加模型")
-				: response.status === 429 ? t("模型列表请求被限流，请稍后重试")
-				: response.status >= 500 ? t("模型列表上游服务异常") : t("模型列表请求失败");
-			throw new Error(`${reason} (HTTP ${response.status}): ${redactSensitiveText(text, redactionSecrets).slice(0, 240)}`);
+		const endpoint = new URL(temporaryProxyRoute?.url ?? url);
+		const budget = { bytes: 0, count: 0 };
+		const cursors = new Set<string>();
+		const ids = new Set<string>();
+		for (let page = 1; page <= MAX_MODEL_LIST_PAGES; page++) {
+			const envelope = await requestModelPage(endpoint, headers, signal, redactionSecrets, budget);
+			const cursor = nextModelPageCursor(envelope, api);
+			if (!cursor && page === 1) return extractValidatedModelIds(envelope, api);
+			for (const id of extractValidatedModelIds(envelope, api, budget)) ids.add(id);
+			if (!cursor) return [...ids].sort((a, b) => a.localeCompare(b));
+			if (cursors.has(cursor)) throw new Error(t("模型列表分页标记重复，无法获取完整列表"));
+			cursors.add(cursor);
+			// [喵喵喵]: 只把标记作为查询参数，所有页面共用原地址、认证、代理路由和资源上限。
+			endpoint.searchParams.set(api === "google-generative-ai" ? "pageToken" : "after_id", cursor);
 		}
-		return extractValidatedModelIds(JSON.parse(text), api);
+		throw new Error(t("模型列表超过 {maxPages} 页，无法获取完整列表", { maxPages: MAX_MODEL_LIST_PAGES }));
 	} finally {
 		temporaryProxyRoute?.close();
 	}

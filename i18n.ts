@@ -117,6 +117,7 @@ const ENGLISH_MESSAGES = {
 	"确认删除模型": "Delete model",
 	"模型不存在：{fullId}": "Model not found: {fullId}",
 	"接入配置已不存在：{providerId}": "Provider configuration no longer exists: {providerId}",
+	"目标配置已在其他地方更改，操作已取消。请重新打开后核对。": "This configuration changed elsewhere. Operation cancelled. Reopen it to review the changes.",
 	"编辑模型": "Edit model",
 	"添加模型": "Add model",
 	"编辑接入": "Edit provider",
@@ -164,7 +165,7 @@ const ENGLISH_MESSAGES = {
 	"{path} 缺少有效内容或签名": "{path} is missing valid content or a signature",
 	"{path} 内容签名校验失败": "Content signature verification failed for {path}",
 	"模型目录刷新已取消": "Model catalog refresh was cancelled",
-	"模型覆盖配置已存在：{modelId}": "Model override configuration already exists: {modelId}",
+	"模型覆盖配置已存在：{modelId}。请更换 ID 或检查 models.json 的 modelOverrides。": "Model override already exists for {modelId}. Choose another ID or check modelOverrides in models.json.",
 	"事务意图文件格式无效": "The transaction intent file is invalid",
 	"{path} 的当前内容既不是事务旧版本，也不是目标版本；已保留 {transactionPath}，不会覆盖外部修改。": "The current content of {path} matches neither the old nor target transaction version; {transactionPath} was retained and external changes will not be overwritten.",
 	"{path} 写入后内容签名不匹配；已保留 {transactionPath} 供恢复。": "The content signature of {path} did not match after writing; {transactionPath} was retained for recovery.",
@@ -294,6 +295,10 @@ const ENGLISH_MESSAGES = {
 	"上游模型 ID 包含控制字符或终端转义序列，已拒绝显示": "An upstream model ID contains control characters or terminal escape sequences and was rejected",
 	"上游返回 {count} 个模型，超过上限 {maxCount}": "The upstream returned {count} models, exceeding the limit of {maxCount}",
 	"模型列表响应体超过 {maxBytes} 字节上限": "The model-list response exceeds the {maxBytes}-byte limit",
+	"模型列表分页标记无效，无法获取完整列表": "Invalid model-list cursor; cannot retrieve the complete list",
+	"模型列表分页标记重复，无法获取完整列表": "Repeated model-list cursor; cannot retrieve the complete list",
+	"模型列表超过 {maxPages} 页，无法获取完整列表": "The model list exceeds {maxPages} pages; cannot retrieve the complete list",
+	"分页响应缺少模型列表，无法获取完整列表": "A page did not contain a model list; cannot retrieve the complete list",
 } as const;
 
 export type MessageKey = keyof typeof ENGLISH_MESSAGES;

@@ -42,6 +42,7 @@ interface ModelMetadata {
 	openAIServiceTier?: OpenAIServiceTier;
 	anthropicApiRoot?: boolean;
 	generatedClientHeaders?: Record<string, string>;
+	shadowedModelHeaders?: Record<string, string>;
 }
 
 export interface MetadataDocument {
@@ -141,6 +142,7 @@ function readModelMetadata(raw: unknown, path: string): ModelMetadata {
 		metadata.openAIServiceTier = tier as OpenAIServiceTier;
 	}
 	if (raw.generatedClientHeaders !== undefined) metadata.generatedClientHeaders = readStringRecord(raw.generatedClientHeaders, `${path}.generatedClientHeaders`);
+	if (raw.shadowedModelHeaders !== undefined) metadata.shadowedModelHeaders = readStringRecord(raw.shadowedModelHeaders, `${path}.shadowedModelHeaders`);
 	return metadata;
 }
 
@@ -225,7 +227,7 @@ function extractModelMetadata(model: StoredModel, provider: StoredProvider, stat
 	return metadata;
 }
 
-export function serializeMetadataState(state: StateDocument, source?: HeaderSnapshotSource): string {
+export function buildMetadataState(state: StateDocument, source?: HeaderSnapshotSource): MetadataDocument {
 	const metadata = createEmptyMetadata();
 	metadata.requestHeaderProfiles = cloneJson(state.requestHeaderProfiles);
 	for (const [providerId, provider] of Object.entries(state.providers)) {
@@ -244,10 +246,20 @@ export function serializeMetadataState(state: StateDocument, source?: HeaderSnap
 				modelMetadata.generatedClientHeaders = Object.fromEntries(Object.entries(generated)
 					.filter(([name, value]) => persisted[name.toLowerCase()] === value));
 			}
+			// [喵喵喵]: 只备份本次确实写入或仍被认领的同名字段，不能把其它模型的手改值当成已覆盖。
+			const generated = modelMetadata.generatedClientHeaders;
+			if (generated && model.headers) {
+				const shadowed = Object.entries(model.headers).filter(([name]) => Object.hasOwn(generated, name.toLowerCase()));
+				if (shadowed.length) modelMetadata.shadowedModelHeaders = Object.fromEntries(shadowed);
+			}
 			if (Object.keys(modelMetadata).length > 0) metadata.models[fullId] = modelMetadata;
 		}
 	}
-	return stringifyJson(metadata);
+	return metadata;
+}
+
+export function serializeMetadataState(state: StateDocument): string {
+	return stringifyJson(buildMetadataState(state));
 }
 
 export function getStatePath(): string {

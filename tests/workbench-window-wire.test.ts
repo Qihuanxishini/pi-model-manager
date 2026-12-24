@@ -263,6 +263,15 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		}
 		assert.equal(page().id, "edit-provider:saved-provider");
 		assert.equal(page().rows.find((row) => row.id === "providerName")!.edit!.value, "Edited again");
+		page().rows.find((row) => row.id === "providerName")!.edit!.apply("Keep this draft");
+		const concurrent = JSON.parse(await readFile(modelsPath, "utf8"));
+		concurrent.providers["saved-provider"].baseUrl = "https://changed.test/v1";
+		await writeFile(modelsPath, JSON.stringify(concurrent));
+		await page().save!();
+		assert.equal(page().dirty, true);
+		assert.equal(page().rows.find((row) => row.id === "providerName")!.edit!.value, "Keep this draft");
+		assert.match((window as any).notice.text, /目标配置已在其他地方更改/);
+		assert.equal(await readFile(modelsPath, "utf8"), JSON.stringify(concurrent));
 		await page().back();
 		assert.equal(page().id, "providers");
 		assert.equal(window!.selectedRow(), "saved-provider");
@@ -282,15 +291,18 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 
 		const saved = JSON.parse(await readFile(modelsPath, "utf8"));
 		saved.providers["saved-provider"].models = [{ id: "old-model" }];
+		saved.providers["saved-provider"].modelOverrides = { "old-model": { reasoning: false, maxTokens: 1000 } };
 		await writeFile(modelsPath, JSON.stringify(saved));
 		await page().back();
 		await page().back();
 		await page().rows.find((row) => row.id === "saved-provider")!.activate!();
 		await page().rows.find((row) => row.id === "old-model")!.activate!();
+		assert.match(page().warning ?? "", /modelOverrides.*reasoning.*maxTokens/);
 		page().rows.find((row) => row.id === "modelId")!.edit!.apply("renamed-model");
 		failRegistry = false;
 		await page().save!();
 		assert.equal(page().id, "edit-model:saved-provider:renamed-model");
+		assert.match(page().warning ?? "", /modelOverrides.*reasoning.*maxTokens/);
 		assert.equal(page().dirty, false);
 		assert.match((window as unknown as { notice?: { text: string } }).notice?.text ?? "", /fixture-provider-refresh-failure/);
 		page().rows.find((row) => row.id === "modelName")!.edit!.apply("Edited model");

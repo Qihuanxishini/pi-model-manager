@@ -35,11 +35,18 @@ export function mergeModelRequestHeaders(
 export function stripManagedClientHeaders(
 	storedHeaders: Record<string, string> | undefined,
 	profileHeaders: Record<string, string> | undefined,
+	shadowedHeaders?: Record<string, string>,
 ): Record<string, string> | undefined {
 	const nativeHeaders = cloneStringRecord(storedHeaders);
-	for (const [name, value] of Object.entries(profileHeaders ?? {})) {
-		for (const [storedName, storedValue] of Object.entries(nativeHeaders)) {
-			if (storedName.toLowerCase() === name.toLowerCase() && storedValue === value) delete nativeHeaders[storedName];
+	const generated = mergeModelRequestHeaders(undefined, profileHeaders);
+	if (generated) {
+		const shadowed = mergeModelRequestHeaders(undefined, shadowedHeaders);
+		for (const [name, value] of Object.entries(nativeHeaders)) {
+			const key = name.toLowerCase();
+			if (generated[key] !== value) continue;
+			// [喵喵喵]: 仅当原生文件还保留生成值时恢复；手改或删除该字段优先。
+			if (shadowed && Object.hasOwn(shadowed, key)) nativeHeaders[name] = shadowed[key]!;
+			else delete nativeHeaders[name];
 		}
 	}
 	return hasStringRecordEntries(nativeHeaders) ? nativeHeaders : undefined;

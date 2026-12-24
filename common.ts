@@ -33,16 +33,20 @@ export function hasStringRecordEntries(record: Record<string, string> | undefine
 }
 
 export function parseStringRecordJson(source: string, label: string): Record<string, string> {
-	const parsed = JSON.parse(stripJsonNoise(source));
+	const json = stripJsonNoise(source);
+	const parsed = JSON.parse(json);
 	if (!isObjectRecord(parsed)) throw new Error(t("{label} JSON 必须是对象", { label }));
-	const entries: [string, string][] = [];
-	const names = new Set<string>();
 	for (const [key, value] of Object.entries(parsed)) {
 		if (typeof value !== "string") throw new Error(t("{label} {key} 的值必须是字符串", { label, key }));
-		const trimmedKey = key.trim();
-		if (names.has(trimmedKey)) throw new Error(t("{label} 名称重复：{key}", { label, key: trimmedKey }));
-		names.add(trimmedKey);
-		entries.push([trimmedKey, value]);
+	}
+	// [喵喵喵]: JSON.parse 会合并同名键。按原文逐个读取字符串，跳过值，并解码键中的 Unicode 转义。
+	const entries = new Map<string, string>();
+	for (const [, token, colon] of json.matchAll(/("(?:\\.|[^"\\])*")\s*(:)?/g)) {
+		if (!colon) continue;
+		const key: string = JSON.parse(token!);
+		const trimmed = key.trim();
+		if (entries.has(trimmed)) throw new Error(t("{label} 名称重复：{key}", { label, key: trimmed }));
+		entries.set(trimmed, parsed[key] as string);
 	}
 	return Object.fromEntries(entries);
 }

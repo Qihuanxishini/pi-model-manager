@@ -249,6 +249,14 @@ test("模型重命名同步覆盖项并拒绝覆盖目标已有配置", async ()
 	assert.ok(source.providers.managed!.modelOverrides.edited);
 	source.providers.managed!.modelOverrides.renamed = { name: "existing override" };
 	assert.throws(() => renameModelInDoc(source, "managed", "edited", "renamed"), /覆盖配置已存在/);
+	delete source.providers.managed!.modelOverrides.edited;
+	const noSourceOverride = await buildStateDocumentFromModelsJson(source, createEmptyMetadata());
+	assert.throws(() => renameModelInDoc(source, "managed", "edited", "renamed"), /覆盖配置已存在/);
+	for (const replacedModelId of ["edited", undefined]) {
+		assert.throws(() => upsertModelInDocument(noSourceOverride, draft, { replacedModelId }), /覆盖配置已存在/);
+	}
+	const deleted = buildModelsDocumentWithoutModel(state, source, "managed", "untouched");
+	assert.deepEqual(deleted.providers.managed!.modelOverrides, source.providers.managed!.modelOverrides);
 });
 
 test("Provider 级同步不改写未列入目标集合的原生 Provider", () => {

@@ -17,7 +17,7 @@ const { buildSynchronizedModelsDocument } = await import("../models-json-sync.ts
 after(async () => { await rm(agentDir, { recursive: true, force: true }); });
 
 const realRuntime = process.env.PI_MODEL_MANAGER_REAL_RUNTIME === "1";
-const emptyCredentials = { async read() {}, async list() { return []; }, async modify() {}, async delete() {} };
+const emptyCredentials = { async read() { return undefined; }, async list() { return []; }, async modify() { return undefined; }, async delete() {} };
 const context = {
 	systemPrompt: "Follow the test system instructions.",
 	messages: [{ role: "user", content: "hello", timestamp: 1 }],
@@ -69,6 +69,39 @@ async function writeStateFixture(state: StateDocument): Promise<string> {
 	invalidateStateCache();
 	return MODELS_JSON_PATH;
 }
+
+test("真实 Pi：原生接入先添加再删除协议来源，保留连接且不继承目标覆盖项", { skip: !realRuntime, timeout: 15_000 }, async () => {
+	const { readState, readConfigurationSnapshot } = await import("../state-store.ts");
+	const { createModelDraftForStoredProvider } = await import("../state-document.ts");
+	const { deleteModelConfiguration, saveModelConfiguration } = await import("../model-mutations.ts");
+	const modelsPath = await writeStateFixture({ version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {} });
+	const old = { id: "old", api: "openai-completions", baseUrl: "https://fixture.test/v1" };
+	const modelOverrides = { occupied: { reasoning: false, maxTokens: 1000 } };
+	await writeFile(modelsPath, JSON.stringify({ providers: { fixture: { models: [old], modelOverrides } } }));
+	const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false });
+	const ctx = { cwd: agentDir, modelRegistry: runtime } as any;
+	const baseline = await readState();
+	const draft = { ...createModelDraftForStoredProvider("fixture", baseline.providers.fixture!), modelId: "solo", maxTokens: 32000 };
+	await saveModelConfiguration({} as any, ctx, draft, undefined, baseline);
+	assert.equal(runtime.getModel("fixture", "solo")?.api, old.api);
+	await deleteModelConfiguration({} as any, ctx, "fixture", "old", await readConfigurationSnapshot());
+	const saved = await readState();
+	assert.equal(saved.providers.fixture!.managed, false);
+	const renamed = { ...draft, modelId: "occupied" };
+	for (const id of [undefined, "solo"]) {
+		await assert.rejects(saveModelConfiguration({} as any, ctx, renamed, id, saved), /覆盖配置已存在/);
+	}
+	const raw = JSON.parse(await readFile(modelsPath, "utf8")).providers.fixture;
+	assert.deepEqual(raw.modelOverrides, modelOverrides);
+	assert.equal(raw.api, undefined);
+	assert.equal(raw.baseUrl, undefined);
+	const reloaded = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false });
+	const model = reloaded.getModel("fixture", "solo")!;
+	assert.equal(model.api, old.api);
+	assert.equal(model.baseUrl, old.baseUrl);
+	assert.equal(model.maxTokens, 32000);
+	assert.equal(reloaded.getModel("fixture", "old"), undefined);
+});
 
 test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/代理保持请求级隔离", { skip: !realRuntime, timeout: 30_000 }, async () => {
 	const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = await import("@earendil-works/pi-coding-agent");
@@ -393,7 +426,7 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 				config.models[0]!.samplingParamsByThinkingLevel = { high: { temperature: 0.7 } };
 			}
 			config.headers = { "X-Remove-Provider": "remove", "X-Provider-Override": "configured" };
-			config.models[0]!.headers = { "X-Remove-Model": "remove", "X-Model-Route": "$PI_WIRE_MODEL_ROUTE" };
+			config.models[0]!.headers = { "X-Remove-Model": "remove", "X-Model-Route": "$PI_WIRE_MODEL_ROUTE", "X-Test-Client": "shadowed-native" };
 			const untouched = structuredClone(config);
 			const results: unknown[] = [];
 			for (const enabled of [false, true]) {
@@ -632,11 +665,12 @@ test("真实 Pi：Gemini 草稿地址转换后经保存重载，发现与聊天�
 		const modelsPath = await writeStateFixture(state);
 		const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false });
 		const pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (id: string) => runtime.unregisterProvider(id) } as any;
-		const draft = createProviderDraftFromStored(id, config);
+		const baseline = await readState();
+		const draft = createProviderDraftFromStored(id, baseline.providers[id]!);
 		draft.baseUrl = resolveProviderDraftBaseUrl(draft.api, `${config.baseUrl}/`);
 		const expectedRoot = `${localUrl}/tenant/v1beta`;
 		assert.equal(draft.baseUrl, expectedRoot);
-		await saveProviderConfiguration(pi, { modelRegistry: runtime, ui: { notify() {} } } as any, draft, id);
+		await saveProviderConfiguration(pi, { modelRegistry: runtime, ui: { notify() {} } } as any, draft, id, baseline);
 		assert.equal(JSON.parse(await readFile(modelsPath, "utf8")).providers[id].baseUrl, expectedRoot);
 		unregisterManagedProvider(pi, id);
 

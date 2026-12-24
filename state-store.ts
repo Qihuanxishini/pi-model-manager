@@ -130,7 +130,7 @@ function buildStoredModelFromModelsJson(
 	const modelMetadata = metadata.models[getFullModelId(providerId, model.id)];
 	const nativeHeaders = managed
 		? stripProviderInheritedHeaders(stripManagedClientHeaders(model.headers,
-			modelMetadata?.generatedClientHeaders ?? customHeaders), providerHeaders)
+			modelMetadata?.generatedClientHeaders ?? customHeaders, modelMetadata?.shadowedModelHeaders), providerHeaders)
 		: cloneStringRecord(model.headers);
 	const stored: StoredModel = {
 		id: model.id,
@@ -277,13 +277,25 @@ export async function tryReadStateSnapshot(): Promise<StateSourceSnapshot | unde
 	return undefined;
 }
 
-export async function readState(): Promise<StateDocument> {
+export interface ConfigurationSnapshot {
+	document: StateDocument;
+	native: ModelsJsonDocument;
+}
+
+export async function readConfigurationSnapshot(): Promise<ConfigurationSnapshot> {
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const snapshot = await tryReadStateSnapshot();
-		if (snapshot) return buildStateDocumentFromModelsJson(snapshot.models.document, snapshot.metadata.metadata);
+		if (snapshot) {
+			const native = snapshot.models.document;
+			return { native, document: await buildStateDocumentFromModelsJson(native, snapshot.metadata.metadata) };
+		}
 		if (attempt < 2) await delay(10);
 	}
 	throw new Error(t("models.json/state.json 正在事务更新或持续变化；请稍后重试。"));
+}
+
+export async function readState(): Promise<StateDocument> {
+	return (await readConfigurationSnapshot()).document;
 }
 export function getStatePath(): string {
 	return getMetadataStatePath();

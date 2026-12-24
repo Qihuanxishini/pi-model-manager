@@ -208,7 +208,8 @@ export function buildModelsDocumentWithSynchronizedModel(
 	if (!provider) throw new Error(t("接入不存在：{providerId}", { providerId }));
 	const model = provider.models.find((candidate) => candidate.id === modelId);
 	if (!model) throw new Error(t("模型不存在：{fullId}", { fullId: `${providerId}/${modelId}` }));
-	const sourceModel = sourceDocument.providers[providerId]?.models?.find(
+	const sourceProvider = sourceDocument.providers[providerId];
+	const sourceModel = sourceProvider?.models?.find(
 		(candidate) => isChatModelEntry(candidate) && (candidate.id === modelId || candidate.id === replacedModelId),
 	);
 	const entry = buildModelsJsonModelEntry(
@@ -217,6 +218,10 @@ export function buildModelsDocumentWithSynchronizedModel(
 		document.requestHeaderProfiles,
 		sourceModel,
 	);
+	// [喵喵喵]: 接入可能只在首个模型声明连接信息。新模型不能依赖兄弟节点，也不提升为接入默认值。
+	if (!sourceProvider?.api) entry.api ??= provider.api;
+	if (!sourceProvider?.baseUrl) entry.baseUrl ??= provider.managed
+		? toNativeBaseUrl(entry.api ?? provider.api, provider.baseUrl).baseUrl : provider.baseUrl;
 	return setModelInDoc(sourceDocument, providerId, entry, replacedModelId);
 }
 

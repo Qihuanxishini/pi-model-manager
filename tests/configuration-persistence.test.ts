@@ -17,7 +17,7 @@ const {
 } = await import("../configuration-persistence.ts");
 const { STATE_DIR, STATE_PATH } = await import("../state-metadata-store.ts");
 const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
-const { readState } = await import("../state-store.ts");
+const { readState, readConfigurationSnapshot } = await import("../state-store.ts");
 
 const transactionPath = join(STATE_DIR, "config-transaction.json");
 
@@ -399,6 +399,81 @@ test("定点保存保留自定义头来源和用户显式头，更新方案不�
 	assert.deepEqual(saved.providers.native, providers.native);
 });
 
+test("自定义方案只恢复仍被覆盖的原生头，同值也保留，手改与删除优先", async () => {
+	const ctx = { modelRegistry } as any;
+	const headers = { "X-Test": "$NATIVE_ROUTE", "X-Same": "same", "X-Edit": "original", "X-Delete": "original" };
+	const models = [{ id: "m", headers }, { id: "other" }];
+	await writeFile(MODELS_JSON_PATH, jsonSource({ providers: { demo: {
+		api: "openai-responses", baseUrl: "https://fixture.test/v1", piModelManager: { managed: true }, models,
+	} } }));
+	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: ["demo"] }));
+	await persistManagedConfiguration(ctx, (document) => {
+		Object.assign(document.providers.demo!, { clientHeaderProfile: "custom", requestHeaderProfileId: "sample" });
+		document.requestHeaderProfiles.sample = { name: "Sample", headers: { "x-test": "active", "x-same": "same", "x-edit": "active", "x-delete": "active" } };
+		return { document, changedProviderIds: ["demo"], removedProviderIds: [] };
+	});
+	const raw = JSON.parse(await readFile(MODELS_JSON_PATH, "utf8"));
+	const active = raw.providers.demo.models[0].headers;
+	assert.equal(active["x-test"], "active");
+	active["x-edit"] = "edited";
+	delete active["x-delete"];
+	await writeFile(MODELS_JSON_PATH, jsonSource(raw));
+	await persistModelConfiguration(ctx, (document) => ({ document, changedProviderIds: ["demo"], removedProviderIds: [] }), "demo", "other");
+	const { deleteRequestHeaderProfileFromDocument } = await import("../state-document.ts");
+	await persistManagedConfiguration(ctx, (latest) => ({
+		document: deleteRequestHeaderProfileFromDocument(latest, "sample"), changedProviderIds: ["demo"], removedProviderIds: [],
+	}));
+	const saved = JSON.parse(await readFile(MODELS_JSON_PATH, "utf8")).providers.demo.models;
+	assert.deepEqual(saved[0].headers, { "x-test": "$NATIVE_ROUTE", "x-same": "same", "x-edit": "edited" });
+	assert.equal(saved[1].headers, undefined);
+	assert.equal((await readFile(STATE_PATH, "utf8")).includes("$NATIVE_ROUTE"), false);
+});
+
+test("锁内拒绝旧草稿和已变化的删除范围，允许独立模型保存", async () => {
+	const { createProviderDraftFromStored, createModelDraftFromStoredModel, createRequestHeaderProfileDraftFromStored } = await import("../state-document.ts");
+	const { saveProviderConfiguration, saveModelConfiguration, deleteProviderConfiguration, deleteModelConfiguration } = await import("../model-mutations.ts");
+	const { saveRequestHeaderProfileConfiguration, deleteRequestHeaderProfileConfiguration } = await import("../header-profile-mutations.ts");
+	const ctx = { cwd: agentDir, modelRegistry } as any;
+	const pi = {} as any;
+	const native = { api: "openai-completions", baseUrl: "https://one.test/v1", models: [{ id: "a" }, { id: "b" }] };
+	const models = { providers: { fixture: native, other: { ...native, piModelManager: { managed: true } } } };
+	const metadata = { version: 6, managedProviderIds: ["other"], requestHeaderProfiles: { own: { name: "Own", headers: { "x-test": "v1" } } } };
+	await writeFile(MODELS_JSON_PATH, jsonSource(models));
+	await writeFile(STATE_PATH, jsonSource(metadata));
+	const confirmed = await readConfigurationSnapshot();
+	const baseline = confirmed.document;
+	const provider = baseline.providers.fixture!;
+	const connection = { ...createProviderDraftFromStored("fixture", provider), providerName: "Draft" };
+	const profile = createRequestHeaderProfileDraftFromStored("own", baseline.requestHeaderProfiles.own!);
+	const [a, b] = provider.models.map((m) => createModelDraftFromStoredModel("fixture", provider, m));
+	const conflict = /目标配置已在其他地方更改/;
+	native.baseUrl = "https://two.test/v1";
+	await writeFile(MODELS_JSON_PATH, jsonSource(models));
+	await assert.rejects(saveProviderConfiguration(pi, ctx, connection, "fixture", baseline), conflict);
+	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), jsonSource(models));
+	native.baseUrl = provider.baseUrl;
+	native.models.push({ id: "added" });
+	await writeFile(MODELS_JSON_PATH, jsonSource(models));
+	await assert.rejects(deleteProviderConfiguration(pi, ctx, "fixture", confirmed), conflict);
+	Object.assign(native.models[0]!, { maxTokens: 1234 });
+	await writeFile(MODELS_JSON_PATH, jsonSource(models));
+	await assert.rejects(saveModelConfiguration(pi, ctx, a!, "a", baseline), conflict);
+	await assert.rejects(deleteModelConfiguration(pi, ctx, "fixture", "a", confirmed), conflict);
+	await writeFile(STATE_PATH, jsonSource({ ...metadata, providers: { other: { clientHeaderProfile: "custom", requestHeaderProfileId: "own" } } }));
+	await assert.rejects(deleteRequestHeaderProfileConfiguration(pi, ctx, "own", baseline), conflict);
+	metadata.requestHeaderProfiles.own.headers["x-test"] = "v2";
+	await writeFile(STATE_PATH, jsonSource(metadata));
+	await assert.rejects(saveRequestHeaderProfileConfiguration(pi, ctx, profile, "own", baseline), conflict);
+	assert.equal(await readFile(STATE_PATH, "utf8"), jsonSource(metadata));
+	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), jsonSource(models));
+	assert.equal(await pathExists(transactionPath), false);
+	await saveModelConfiguration(pi, ctx, { ...b!, modelName: "Allowed" }, "b", baseline);
+	const saved = (await readState()).providers.fixture!;
+	assert.equal(saved.models[0]!.maxTokens, 1234);
+	assert.equal(saved.models[1]!.name, "Allowed");
+	assert.equal(saved.models[2]!.id, "added");
+});
+
 test("过期编辑器创建和重命名发生重名时，锁内拒绝且不覆盖双文件", async () => {
 	const { createProviderDraft, createModelDraftForStoredProvider } = await import("../state-document.ts");
 	const { saveProviderConfiguration, saveModelConfiguration } = await import("../model-mutations.ts");
@@ -417,12 +492,12 @@ test("过期编辑器创建和重命名发生重名时，锁内拒绝且不覆�
 	const ctx = { modelRegistry: { async refresh() { assert.fail("失败保存不得刷新 registry"); } } } as any;
 	const pi = { registerProvider() { assert.fail("失败保存不得注册 provider"); } } as any;
 	for (const oldId of [undefined, "source"]) {
-		await assert.rejects(saveProviderConfiguration(pi, ctx, providerDraft, oldId), /接入 ID 已存在/);
+		await assert.rejects(saveProviderConfiguration(pi, ctx, providerDraft, oldId, latest), /接入 ID 已存在/);
 		await assert.rejects(saveRequestHeaderProfileConfiguration(pi, ctx,
-			{ profileId: "taken", profileName: "Must not overwrite", headers: { "x-tenant": "changed" } }, oldId), /请求头 ID 已存在/);
+			{ profileId: "taken", profileName: "Must not overwrite", headers: { "x-tenant": "changed" } }, oldId, latest), /请求头 ID 已存在/);
 	}
 	for (const oldId of [undefined, "other"]) {
-		await assert.rejects(saveModelConfiguration(pi, ctx, modelDraft, oldId), /模型已存在/);
+		await assert.rejects(saveModelConfiguration(pi, ctx, modelDraft, oldId, latest), /模型已存在/);
 	}
 	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), modelsSource);
 	assert.equal(await readFile(STATE_PATH, "utf8"), metadataSource);
@@ -440,7 +515,7 @@ test("未列 models 的原生接入仍占用 ID，新建接入拒写", async () 
 	assert.equal(latest.providers.reserved, undefined, "原生覆盖节点不会出现在可编辑目录");
 	const draft = { ...createProviderDraft(), providerId: "reserved", baseUrl: "https://fixture.test/v1", apiKey: "fixture-key" };
 	const ctx = { modelRegistry: { async refresh() { assert.fail("拒写不得刷新 registry"); } } } as any;
-	await assert.rejects(saveProviderConfiguration({} as any, ctx, draft, undefined), /models.json 中已存在接入/);
+	await assert.rejects(saveProviderConfiguration({} as any, ctx, draft, undefined, latest), /models.json 中已存在接入/);
 	assert.equal(await readFile(MODELS_JSON_PATH, "utf8"), modelsSource);
 	assert.equal(await readFile(STATE_PATH, "utf8"), metadataSource);
 	assert.equal(await pathExists(transactionPath), false);
@@ -471,7 +546,7 @@ test("空接入保存、重读及删除末模型后仍保留连接配置", async
 	const draft = { ...createProviderDraft(), providerId: "empty-connection", providerName: "Empty connection", baseUrl: "https://fixture.test/v1", apiKey: "$FIXTURE_PROVIDER_KEY" };
 	const ctx = { cwd: agentDir, modelRegistry, ui: { notify() {} } } as any;
 	const pi = { registerProvider() { assert.fail("空接入不应注册为可聊天模型"); } } as any;
-	await saveProviderConfiguration(pi, ctx, draft, undefined);
+	await saveProviderConfiguration(pi, ctx, draft, undefined, await readState());
 	const expected = (await readState()).providers[draft.providerId]!;
 	assert.ok(expected, "空接入必须能从双文件配置重新读取");
 	assert.deepEqual(expected.models, []);
@@ -480,7 +555,7 @@ test("空接入保存、重读及删除末模型后仍保留连接配置", async
 	assert.deepEqual(raw.providers[draft.providerId].models, []);
 	raw.providers[draft.providerId].models = [{ id: "only-model" }];
 	await writeFile(MODELS_JSON_PATH, jsonSource(raw));
-	await deleteModelConfiguration(pi, ctx, draft.providerId, "only-model");
+	await deleteModelConfiguration(pi, ctx, draft.providerId, "only-model", await readConfigurationSnapshot());
 	assert.deepEqual((await readState()).providers[draft.providerId], expected);
 	assert.deepEqual(JSON.parse(await readFile(MODELS_JSON_PATH, "utf8")).providers[draft.providerId].models, []);
 });
@@ -498,15 +573,16 @@ test("原生接入仅在末模型声明连接信息时，删除后仍可重读�
 	const ctx = { cwd: agentDir, modelRegistry, ui: { notify() {} } } as any;
 	const pi = { registerProvider() { assert.fail("不得接管原生接入"); } } as any;
 	for (const [id, original] of Object.entries(providers)) {
-		const before = (await readState()).providers[id]!;
-		await deleteModelConfiguration(pi, ctx, id, "only-model");
+		const confirmed = await readConfigurationSnapshot();
+		const before = confirmed.document.providers[id]!;
+		await deleteModelConfiguration(pi, ctx, id, "only-model", confirmed);
 		const reloaded = await readState();
 		assert.deepEqual(reloaded.providers[id], { ...before, models: [] }, "删除末模型后接入必须仍可管理");
 		assert.deepEqual(JSON.parse(await readFile(MODELS_JSON_PATH, "utf8")).providers[id], {
 			...original, api: before.api, baseUrl: before.baseUrl, models: [],
 		});
 		const draft = { ...createModelDraftForStoredProvider(id, reloaded.providers[id]!), modelId: "replacement" };
-		await saveModelConfiguration(pi, ctx, draft, undefined);
+		await saveModelConfiguration(pi, ctx, draft, undefined, reloaded);
 		const restored = (await readState()).providers[id]!;
 		assert.equal(restored.managed, false);
 		assert.deepEqual(restored.models.map((model) => model.id), ["replacement"]);

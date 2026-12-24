@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getBuiltinProviderIds } from "../builtin-model-catalog.ts";
-import { formatUnknownError } from "../common.ts";
+import { formatUnknownError, isObjectRecord } from "../common.ts";
 import { getUiLanguage, setUiLanguage, t } from "../i18n.ts";
 import { writeUiLanguage } from "../ui-language-settings.ts";
 import { deleteModelConfiguration, deleteProviderConfiguration, saveModelConfiguration, saveProviderConfiguration } from "../model-mutations.ts";
@@ -8,8 +8,8 @@ import { deleteRequestHeaderProfileConfiguration, saveRequestHeaderProfileConfig
 import { ANTIGRAVITY_CLI_CLIENT_HEADERS, CODEX_CLI_CLIENT_HEADERS, CLAUDE_CODE_CLIENT_HEADERS } from "../presets/builtin-client-headers.ts";
 import { getClientHeaderProfileLabel, resolveClientHeaderProfile, resolveProviderCustomHeaders } from "../presets/client-headers.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
-import { findRequestHeaderProfileProviders, createModelDraftForStoredProvider, createModelDraftFromStoredModel, createProviderDraft, createProviderDraftFromStored, createRequestHeaderProfileDraft, createRequestHeaderProfileDraftFromStored, getProviderChangeWarnings, getProviderDisplayName, getAuthStatusText, validateProviderDraft, validateModelDraft, validateRequestHeaderProfileDraft } from "../state-document.ts";
-import { readState } from "../state-store.ts";
+import { createModelDraftForStoredProvider, createModelDraftFromStoredModel, createProviderDraft, createProviderDraftFromStored, createRequestHeaderProfileDraft, createRequestHeaderProfileDraftFromStored, getProviderChangeWarnings, getProviderDisplayName, getAuthStatusText, validateProviderDraft, validateModelDraft, validateRequestHeaderProfileDraft } from "../state-document.ts";
+import { readConfigurationSnapshot, readState } from "../state-store.ts";
 import type { BuiltInClientHeaderProfileId, ConfigurationChangeResult, StateDocument, ProviderDraft, ModelDraft, RequestHeaderProfileDraft } from "../types.ts";
 import { modelFields, providerFields } from "./workbench-fields.ts";
 import { headerFields, headerJsonField, NEW_HEADER_ROW } from "./workbench-headers.ts";
@@ -46,21 +46,32 @@ class WorkbenchController {
 	}
 
 	private countProfileUsage(): void {
-		this.profileUsage = new Map(Object.keys(this.state.requestHeaderProfiles).map((id) => [id, findRequestHeaderProfileProviders(this.state, id)]));
-		for (const id of Object.keys(BUILTIN_HEADERS)) {
-			this.profileUsage.set(`builtin:${id}`, Object.entries(this.state.providers).filter(([, provider]) => provider.managed
-				&& (provider.models.length ? provider.models.map((model) => model.api ?? provider.api) : [provider.api])
-					.some((api) => resolveClientHeaderProfile(provider.clientHeaderProfile, api as ProviderDraft["api"]) === id)).map(([providerId]) => providerId));
+		this.profileUsage.clear();
+		for (const [providerId, provider] of Object.entries(this.state.providers)) {
+			if (!provider.managed) continue;
+			const ids = new Set<string>();
+			if (provider.requestHeaderProfileId) ids.add(provider.requestHeaderProfileId);
+			for (const model of provider.models.length ? provider.models : [provider]) {
+				const profile = resolveClientHeaderProfile(provider.clientHeaderProfile, (model.api ?? provider.api) as ProviderDraft["api"]);
+				if (Object.hasOwn(BUILTIN_HEADERS, profile)) ids.add(`builtin:${profile}`);
+			}
+			for (const id of ids) {
+				const providers = this.profileUsage.get(id) ?? [];
+				providers.push(providerId);
+				this.profileUsage.set(id, providers);
+			}
 		}
 	}
 	private providerIds(): string[] { return Object.keys(this.state.providers).filter((id) => !this.builtins.has(id)).sort((a, b) => a.localeCompare(b)); }
 	private dirty(): boolean { return !!this.edit && JSON.stringify(this.edit.draft) !== this.edit.baseline; }
 	private markBaseline(): void { if (this.edit) this.edit.baseline = JSON.stringify(this.edit.draft); }
 
-	private async refreshState(): Promise<void> {
-		this.state = await readState();
+	private async refreshState() {
+		const snapshot = await readConfigurationSnapshot();
+		this.state = snapshot.document;
 		this.countProfileUsage();
 		if (this.section === "models" && !this.state.providers[this.providerId]) this.section = "providers";
+		return snapshot;
 	}
 
 	private async leave(action: () => void | Promise<void>): Promise<void> {
@@ -214,25 +225,27 @@ class WorkbenchController {
 	private async save(): Promise<void> {
 		const edit = this.edit;
 		if (!edit || this.window.disposed) return;
+		// [喵喵喵]: 编辑期间 state 保持为打开表单或上次提交的版本；预校验读到的 latest 不得替换它。
+		const baseline = this.state;
 		const previousPageId = this.view().page.id;
 		try {
 			const latest = await readState();
 			if (this.window.disposed) return;
 			if (edit.kind === "provider") {
 				if (!this.validate(validateProviderDraft(edit.draft, latest, this.builtins, edit.originalId), "providerId")) return;
-				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveProviderConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)), true);
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveProviderConfiguration(this.pi, this.ctx, edit.draft, edit.originalId, baseline)), true);
 				edit.originalId = edit.draft.providerId;
 				this.providerId = edit.draft.providerId;
 				this.window.selectRow("providers", this.providerId);
 			} else if (edit.kind === "model") {
 				if (!this.validate(validateModelDraft(edit.draft, latest, edit.originalId), "modelId")) return;
-				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveModelConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)), true);
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveModelConfiguration(this.pi, this.ctx, edit.draft, edit.originalId, baseline)), true);
 				edit.originalId = edit.draft.modelId.trim();
 				edit.draft.modelId = edit.originalId;
 				this.window.selectRow(`models:${this.providerId}`, edit.originalId);
 			} else {
 				if (!this.validate(validateRequestHeaderProfileDraft(edit.draft, latest, edit.originalId), NEW_HEADER_ROW)) return;
-				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveRequestHeaderProfileConfiguration(this.pi, this.ctx, edit.draft, edit.originalId)), true);
+				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveRequestHeaderProfileConfiguration(this.pi, this.ctx, edit.draft, edit.originalId, baseline)), true);
 				edit.originalId = edit.draft.profileId.trim();
 				edit.draft.profileId = edit.originalId;
 				this.window.selectRow("headers", edit.originalId);
@@ -243,7 +256,7 @@ class WorkbenchController {
 	}
 
 	private async removeProvider(id: string): Promise<void> {
-		await this.refreshState();
+		const confirmed = await this.refreshState();
 		const provider = this.state.providers[id];
 		if (!provider) return;
 		const displayName = getProviderDisplayName(id, provider);
@@ -259,24 +272,27 @@ class WorkbenchController {
 			? t("确认删除接入点及 {count} 个模型", { count: modelCount })
 			: t("确认删除接入点配置");
 		if (!await this.window.confirm(t("删除接入点配置"), message, { subject, confirmLabel, messageTone: modelCount > 0 ? "warning" : "muted" })) return;
-		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteProviderConfiguration(this.pi, this.ctx, id)));
+		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteProviderConfiguration(this.pi, this.ctx, id, confirmed)));
 	}
 
 	private async removeModel(id: string): Promise<void> {
 		const providerId = this.providerId;
-		await this.refreshState();
+		const confirmed = await this.refreshState();
 		const provider = this.state.providers[providerId];
 		if (!provider?.models.some((model) => model.id === id)) throw new Error(t("模型不存在：{fullId}", { fullId: `${providerId}/${id}` }));
-		if (!await this.window.confirm(t("删除模型 {modelId}", { modelId: id }), t("仅删除该模型，接入点与连接配置保留。"), {
+		const message = provider.modelOverrides && Object.hasOwn(provider.modelOverrides, id)
+			? ui("仅删除模型。保留接入和 modelOverrides；重新添加同名模型前需要先处理覆盖配置。", "Only the model is deleted. The provider and modelOverrides are kept. Resolve the override before reusing this ID.")
+			: t("仅删除该模型，接入点与连接配置保留。");
+		if (!await this.window.confirm(t("删除模型 {modelId}", { modelId: id }), message, {
 			subject: `${providerId}/${id}`,
 			confirmLabel: t("确认删除模型"),
 			messageTone: "muted",
 		})) return;
-		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteModelConfiguration(this.pi, this.ctx, providerId, id)));
+		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteModelConfiguration(this.pi, this.ctx, providerId, id, confirmed)));
 	}
 
 	private async removeHeader(id: string): Promise<void> {
-		await this.refreshState();
+		const confirmed = await this.refreshState();
 		const profile = this.state.requestHeaderProfiles[id];
 		if (!profile) throw new Error(ui("请求头已不存在：", "Header profile no longer exists: ") + id);
 		const providers = this.profileUsage.get(id) ?? [];
@@ -289,7 +305,7 @@ class WorkbenchController {
 			confirmLabel: t("确认删除请求头方案"),
 			messageTone: providers.length > 0 ? "warning" : "muted",
 		})) return;
-		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteRequestHeaderProfileConfiguration(this.pi, this.ctx, id)));
+		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteRequestHeaderProfileConfiguration(this.pi, this.ctx, id, confirmed.document)));
 	}
 
 	private async back(): Promise<void> {
@@ -331,6 +347,12 @@ class WorkbenchController {
 		} else if (edit.kind === "model") {
 			page.title = `${this.providerId} / ${edit.draft.modelId || t("添加模型")}`;
 			page.rows = modelFields(edit.draft, () => this.discover(edit.draft, true));
+			const override = edit.originalId && this.state.providers[this.providerId]?.modelOverrides?.[edit.originalId];
+			if (isObjectRecord(override)) {
+				const fields = ["reasoning", "maxTokens", "contextWindow", "name", "input", "compat", "thinkingLevelMap", "inputLimits", "cost", "promptCache", "samplingParams", "samplingParamsByThinkingLevel"]
+					.filter((key) => override[key] != null);
+				if (fields.length) page.warning = ui("原生 modelOverrides 优先生效：", "Native modelOverrides take precedence: ") + fields.join(", ");
+			}
 			page.summary = !edit.draft.providerManaged && edit.draft.api === "openai-responses" ? t("Fast mode 需要先接管该接入；请先保存接入配置。") : `${formatApiShort(edit.draft.api)} · ${ui("保存不切换当前模型", "Saving keeps the current model")}`;
 		} else {
 			page.title = `${t("请求头管理")} / ${edit.draft.profileName || t("自定义请求头")}`;

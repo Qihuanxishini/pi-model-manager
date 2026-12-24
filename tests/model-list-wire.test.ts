@@ -16,6 +16,7 @@ test("真实 Pi：四协议发现保留端点和显式头，失败不猜地址�
 	let oversized = false;
 	let errorBody: string | undefined;
 	let onRequest = () => {};
+	let pageBodies: unknown[] | undefined;
 	const server = createServer((req, res) => {
 		const headers = { ...req.headers };
 		const url = String(headers["x-test-target-url"] ?? req.url);
@@ -30,6 +31,7 @@ test("真实 Pi：四协议发现保留端点和显式头，失败不猜地址�
 		}
 		if (holdResponse) return;
 		res.writeHead(status, { "content-type": "application/json" });
+		if (pageBodies) { res.end(JSON.stringify(pageBodies.shift())); return; }
 		res.end(errorBody ?? JSON.stringify(status === 200
 			? api === "google-generative-ai" ? { models: [{ name: "models/test-model" }] } : { data: [{ id: "test-model" }] }
 			: { error: "fixture error fake-gateway-key" }));
@@ -74,6 +76,43 @@ test("真实 Pi：四协议发现保留端点和显式头，失败不猜地址�
 			if (api === "anthropic-messages") assert.equal(request.headers["x-api-key"], "fake-gateway-key");
 			if (api === "google-generative-ai") assert.equal(request.headers["x-goog-api-key"], "fake-gateway-key");
 		}
+		const cursor = "abc+/=&?# tenant";
+		for (api of ["anthropic-messages", "google-generative-ai"] as const) {
+			const google = api === "google-generative-ai";
+			for (const enabled of [false, true]) {
+				pageBodies = google ? [
+					{ models: [{ name: "models/z" }], nextPageToken: cursor },
+					{ models: [{ name: "models/a" }, { name: "models/z" }] },
+				] : [
+					{ data: [{ id: "z" }], has_more: true, last_id: cursor },
+					{ data: [{ id: "a" }, { id: "z" }], has_more: false, last_id: "z" },
+				];
+				const before = captured.length;
+				const outcome = await fetchModelIds({ ...params, api, httpProxyEnabled: enabled });
+				assert.deepEqual(outcome, { status: "loaded", modelIds: ["a", "z"] });
+				assert.equal(captured.length, before + 2);
+				const [first, second] = captured.slice(before);
+				const expected = new URL(first!.url);
+				expected.searchParams.set(google ? "pageToken" : "after_id", cursor);
+				assert.equal(second!.url, expected.href);
+				assert.deepEqual(second!.headers, first!.headers);
+			}
+		}
+		const firstPage = { data: [{ id: "one" }], has_more: true, last_id: "one" };
+		for (const [lastPage, reason] of [
+			[firstPage, /标记重复/],
+			[{ data: [], has_more: true }, /标记无效/],
+			[{ error: "not a list" }, /缺少模型列表/],
+			[{ data: Array(5000).fill({ id: "one" }) }, /超过上限/],
+			[{ data: [], extra: "x".repeat(2 * 1024 * 1024 - 50) }, /响应体超过/],
+		] as const) {
+			pageBodies = [firstPage, lastPage];
+			const outcome = await fetchModelIds(params);
+			assert.equal(outcome.status, "failed");
+			if (outcome.status === "failed") assert.match(outcome.message, reason);
+			assert.equal(pageBodies.length, 0);
+		}
+		pageBodies = undefined;
 		api = "anthropic-messages";
 		for (status of [401, 404, 429, 503]) {
 			const before = captured.length;

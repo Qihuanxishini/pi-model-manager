@@ -3,6 +3,7 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { unlink } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { atomicWriteText, SECURE_FILE_MODE } from "./atomic-write.ts";
 import { formatUnknownError, isObjectRecord, stringifyJson } from "./common.ts";
 import { withConfigurationLock } from "./configuration-lock.ts";
@@ -26,7 +27,7 @@ import {
 	CONFIGURATION_TRANSACTION_PATH,
 	STATE_PATH,
 	readMetadataStateSnapshot,
-	serializeMetadataState,
+	buildMetadataState,
 } from "./state-metadata-store.ts";
 import { buildStateDocumentFromModelsJson, tryReadStateSnapshot } from "./state-store.ts";
 import type { StateDocument } from "./types.ts";
@@ -39,7 +40,13 @@ interface PreparedConfigurationChange {
 	removedProviderIds: string[];
 }
 
-export type PrepareConfigurationChange = (latest: StateDocument) => PreparedConfigurationChange;
+export type PrepareConfigurationChange = (latest: StateDocument, native: ModelsJsonDocument) => PreparedConfigurationChange;
+
+export function assertTargetUnchanged(expected: unknown, current: unknown): void {
+	if (!isDeepStrictEqual(expected, current)) {
+		throw new Error(t("目标配置已在其他地方更改，操作已取消。请重新打开后核对。"));
+	}
+}
 
 export interface ConfigurationCommitResult {
 	document: StateDocument;
@@ -213,7 +220,7 @@ async function persistConfigurationInsideLock(
 	]);
 	const latest = await buildStateDocumentFromModelsJson(modelsSnapshot.document, metadataSnapshot.metadata);
 	const existingProviderIds = new Set(Object.keys(latest.providers));
-	const change = prepare(latest);
+	const change = prepare(latest, modelsSnapshot.document);
 	// [喵喵喵]: 原生扩展可只保存覆盖项而不列 models；目录过滤掉的节点仍占用 ID，不允许新建时覆盖。
 	for (const providerId of change.changedProviderIds) {
 		if (!existingProviderIds.has(providerId) && Object.hasOwn(modelsSnapshot.document.providers, providerId)) {
@@ -224,13 +231,15 @@ async function persistConfigurationInsideLock(
 	const modelsTarget = nextModels === modelsSnapshot.document && modelsSnapshot.source !== undefined
 		? modelsSnapshot.source
 		: stringifyJson(nextModels);
-	const metadataTarget = serializeMetadataState(change.document, {
+	const nextMetadata = buildMetadataState(change.document, {
 		previous: metadataSnapshot.metadata,
 		models: nextModels,
 		isModelRewritten: (providerId, modelId) => isModelRewritten(providerId, modelId, change),
 	});
-	await writeConfigurationTransaction(modelsSnapshot, metadataSnapshot, modelsTarget, metadataTarget);
-	return change.document;
+	// [喵喵喵]: 连续保存以本次实际写入的规范化结果为基准，不能用未归一化的草稿，也不能解锁后再读。
+	const committed = await buildStateDocumentFromModelsJson(nextModels, nextMetadata);
+	await writeConfigurationTransaction(modelsSnapshot, metadataSnapshot, modelsTarget, stringifyJson(nextMetadata));
+	return committed;
 }
 
 /** 注册前同步受管模型的思考档位，不重写地址或私有元数据。 */

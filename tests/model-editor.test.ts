@@ -29,6 +29,18 @@ function createModelDraft(): ModelDraft {
 	};
 }
 
+test("请求头 JSON 拒绝同名、转义同名和大小写冲突，失败保留原方案", async () => {
+	const { headerJsonField } = await import("../tui/workbench-headers.ts");
+	const draft = { profileId: "sample", profileName: "Sample", headers: { keep: "original" } };
+	const edit = headerJsonField(draft).edit!;
+	for (const key of ["X-Test", "x-test", "X-\\u0054est", " X-Test "]) {
+		assert.throws(() => edit.apply(`{"X-Test":"one","${key}":"two"}`), /重复/);
+		assert.deepEqual(draft.headers, { keep: "original" });
+	}
+	edit.apply(String.raw`{"X-Test":"\"X-Test\": // not a key", // comment
+		"X-Other":"ok",}`);
+	assert.deepEqual(draft.headers, { "X-Test": '"X-Test": // not a key', "X-Other": "ok" });
+});
 test("cycleNumericPreset 上下文窗口按方向键在预设序列中步进并保留边界", () => {
 	// 预设: [128000, 200000, 256000, 272000, 300000, 400000, 500000]
 	assert.equal(cycleNumericPreset(200_000, CONTEXT_WINDOW_PRESETS, "left"), 128_000);

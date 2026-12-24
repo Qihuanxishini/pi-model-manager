@@ -273,9 +273,13 @@ export function validateModelDraft(
 	if (!Number.isInteger(draft.maxTokens) || draft.maxTokens <= 0)
 		errors.push(t("最大输出必须是正整数"));
 
-	const duplicate = (provider?.models ?? []).find((m) => m.id === draft.modelId.trim());
-	if (duplicate && duplicate.id !== replacedModelId)
-		errors.push(t("模型已存在：{modelId}", { modelId: draft.modelId.trim() }));
+	const modelId = draft.modelId.trim();
+	if (modelId !== replacedModelId && provider) {
+		if (provider.models.some((model) => model.id === modelId)) errors.push(t("模型已存在：{modelId}", { modelId }));
+		else if (provider.modelOverrides && Object.hasOwn(provider.modelOverrides, modelId)) {
+			errors.push(t("模型覆盖配置已存在：{modelId}。请更换 ID 或检查 models.json 的 modelOverrides。", { modelId }));
+		}
+	}
 
 	return errors;
 }
@@ -599,12 +603,14 @@ export function upsertModelInDocument(
 	);
 	const newModel = buildModelFromDraft(existing, draft, provider.compat);
 	const oldId = options.replacedModelId;
-	if (oldId && oldId !== newModel.id && provider.modelOverrides && Object.hasOwn(provider.modelOverrides, oldId)) {
+	if (oldId !== newModel.id && provider.modelOverrides) {
 		if (Object.hasOwn(provider.modelOverrides, newModel.id)) {
-			throw new Error(t("模型覆盖配置已存在：{modelId}", { modelId: newModel.id }));
+			throw new Error(t("模型覆盖配置已存在：{modelId}。请更换 ID 或检查 models.json 的 modelOverrides。", { modelId: newModel.id }));
 		}
-		provider.modelOverrides[newModel.id] = provider.modelOverrides[oldId];
-		delete provider.modelOverrides[oldId];
+		if (oldId && Object.hasOwn(provider.modelOverrides, oldId)) {
+			provider.modelOverrides[newModel.id] = provider.modelOverrides[oldId];
+			delete provider.modelOverrides[oldId];
+		}
 	}
 	provider.models = upsertModel(provider.models ?? [], newModel, options.replacedModelId);
 	return next;

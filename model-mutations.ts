@@ -8,6 +8,7 @@ import { formatUnknownError } from "./common.ts";
 import { isBuiltinProviderId } from "./builtin-model-catalog.ts";
 import { t } from "./i18n.ts";
 import {
+	assertTargetUnchanged,
 	persistManagedConfiguration,
 	persistModelConfiguration,
 	persistModelDeletionConfiguration,
@@ -25,6 +26,20 @@ import { reconcileProvider, unregisterManagedProvider } from "./provider-registr
 import { withModelRescue, type RescueNotice } from "./rescue.ts";
 import { deleteModelFromDocument, deleteProviderFromDocument, getModelFullId, upsertModelInDocument, upsertProviderInDocument, validateModelDraft, validateProviderDraft } from "./state-document.ts";
 import type { ConfigurationChangeResult, ModelDraft, ProviderDraft, StateDocument } from "./types.ts";
+import { isChatModelEntry, type ModelsJsonDocument } from "./models-json-manager.ts";
+import type { ConfigurationSnapshot } from "./state-store.ts";
+
+function modelTarget(state: StateDocument, providerId: string, modelId: string | undefined) {
+	const provider = state.providers[providerId];
+	if (!provider) return undefined;
+	// [喵喵喵]: 模型草稿依赖连接参数，但兄弟模型及其覆盖项不参与本次操作。
+	const { models, modelOverrides, nonChatModelCount: _, ...connection } = provider;
+	return { connection, model: models.find((model) => model.id === modelId), override: modelId && modelOverrides?.[modelId] };
+}
+
+function nativeModelEntries(native: ModelsJsonDocument, providerId: string, modelId: string) {
+	return native.providers[providerId]?.models?.filter((model) => isChatModelEntry(model) && model.id === modelId);
+}
 
 async function assertProviderIsEditable(providerId: string): Promise<void> {
 	if (await isBuiltinProviderId(providerId)) {
@@ -79,6 +94,7 @@ export async function saveProviderConfiguration(
 	ctx: ExtensionCommandContext,
 	draft: ProviderDraft,
 	oldProviderId: string | undefined,
+	baseline: StateDocument,
 ): Promise<ConfigurationChangeResult> {
 	await assertProviderIsEditable(draft.providerId);
 	if (oldProviderId) await assertProviderIsEditable(oldProviderId);
@@ -89,6 +105,10 @@ export async function saveProviderConfiguration(
 		// [喵喵喵]: UI 校验之后可能有其它进程保存；必须在锁内针对最新状态重验创建和重命名前提。
 		const errors = validateProviderDraft(draft, latest, new Set(), oldProviderId);
 		if (errors.length > 0) throw new Error(errors.join("\n"));
+		if (oldProviderId) assertTargetUnchanged(baseline.providers[oldProviderId], latest.providers[oldProviderId]);
+		if (draft.clientHeaderProfile === "custom" && draft.requestHeaderProfileId) {
+			assertTargetUnchanged(baseline.requestHeaderProfiles[draft.requestHeaderProfileId], latest.requestHeaderProfiles[draft.requestHeaderProfileId]);
+		}
 		const document = upsertProviderInDocument(latest, oldProviderId, draft);
 		return { document, changedProviderIds: [draft.providerId], removedProviderIds: [] };
 	};
@@ -125,6 +145,7 @@ export async function saveModelConfiguration(
 	ctx: ExtensionCommandContext,
 	draft: ModelDraft,
 	replacedModelId: string | undefined,
+	baseline: StateDocument,
 ): Promise<ConfigurationChangeResult> {
 	await assertProviderIsEditable(draft.providerId);
 	const newModelId = draft.modelId.trim();
@@ -134,6 +155,7 @@ export async function saveModelConfiguration(
 		}
 		const errors = validateModelDraft(draft, latest, replacedModelId);
 		if (errors.length > 0) throw new Error(errors.join("\n"));
+		assertTargetUnchanged(modelTarget(baseline, draft.providerId, replacedModelId), modelTarget(latest, draft.providerId, replacedModelId));
 		const document = upsertModelInDocument(latest, draft, { replacedModelId });
 		return { document, changedProviderIds: [draft.providerId], removedProviderIds: [] };
 	};
@@ -160,13 +182,15 @@ export async function deleteProviderConfiguration(
 	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
 	providerId: string,
+	confirmed: ConfigurationSnapshot,
 ): Promise<ConfigurationChangeResult> {
 	await assertProviderIsEditable(providerId);
-	const commit = await persistManagedConfiguration(ctx, (latest) => ({
-		document: deleteProviderFromDocument(latest, providerId),
-		changedProviderIds: [],
-		removedProviderIds: [providerId],
-	}));
+	const commit = await persistManagedConfiguration(ctx, (latest, native) => {
+		// [喵喵喵]: 删除会连同工作台未展示的模型和原生扩展字段一起移除，也要核对原始节点。
+		assertTargetUnchanged(confirmed.native.providers[providerId], native.providers[providerId]);
+		assertTargetUnchanged(confirmed.document.providers[providerId], latest.providers[providerId]);
+		return { document: deleteProviderFromDocument(latest, providerId), changedProviderIds: [], removedProviderIds: [providerId] };
+	});
 	const result: ConfigurationChangeResult = { ...commit, messages: [t("已删除接入 {providerId}", { providerId })] };
 	return finishConfigurationChange(result, async () => {
 		try { await removeProviderFromNextPiStart(ctx.cwd, providerId); }
@@ -181,10 +205,13 @@ export async function deleteModelConfiguration(
 	ctx: ExtensionCommandContext,
 	providerId: string,
 	modelId: string,
+	confirmed: ConfigurationSnapshot,
 ): Promise<ConfigurationChangeResult> {
 	await assertProviderIsEditable(providerId);
 	const fullId = getModelFullId(providerId, modelId);
-	const commit = await persistModelDeletionConfiguration(ctx, (latest) => {
+	const commit = await persistModelDeletionConfiguration(ctx, (latest, native) => {
+		assertTargetUnchanged(nativeModelEntries(confirmed.native, providerId, modelId), nativeModelEntries(native, providerId, modelId));
+		assertTargetUnchanged(modelTarget(confirmed.document, providerId, modelId), modelTarget(latest, providerId, modelId));
 		const document = deleteModelFromDocument(latest, providerId, modelId);
 		return {
 			document,
