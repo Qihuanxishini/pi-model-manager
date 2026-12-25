@@ -91,7 +91,6 @@ export function createProviderDraft(api: ApiKind = "openai-responses"): Provider
 		customClientHeaders: {},
 		httpProxyEnabled: false,
 		httpProxyUrl: DEFAULT_PROVIDER_HTTP_PROXY_URL,
-		openAIResponsesStreamCompletionMode: "standard",
 		openAIResponsesAutoRecoveryEnabled: false,
 	};
 }
@@ -112,7 +111,6 @@ export function createProviderDraftFromStored(providerId: string, stored: Stored
 		customClientHeaders: cloneStringRecord(stored.customClientHeaders),
 		httpProxyEnabled: stored.httpProxyEnabled ?? false,
 		httpProxyUrl: stored.httpProxyUrl?.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL,
-		openAIResponsesStreamCompletionMode: stored.openAIResponsesStreamCompletionMode ?? "standard",
 		openAIResponsesAutoRecoveryEnabled: stored.openAIResponsesAutoRecoveryEnabled ?? false,
 	};
 }
@@ -304,10 +302,6 @@ export function getProviderChangeWarnings(
 		changes.push(t("协议兼容"));
 	}
 	if (draft.api === "openai-responses"
-		&& (current.openAIResponsesStreamCompletionMode ?? "standard") !== (draft.openAIResponsesStreamCompletionMode ?? "standard")) {
-		changes.push(t("流结束兼容"));
-	}
-	if (draft.api === "openai-responses"
 		&& (current.openAIResponsesAutoRecoveryEnabled ?? false) !== (draft.openAIResponsesAutoRecoveryEnabled ?? false)) {
 		changes.push(t("跨资源自动恢复"));
 	}
@@ -367,11 +361,6 @@ function buildProviderFromDraft(
 	else delete next.httpProxyEnabled;
 	if (draft.httpProxyEnabled || httpProxyUrl !== DEFAULT_PROVIDER_HTTP_PROXY_URL) next.httpProxyUrl = httpProxyUrl;
 	else delete next.httpProxyUrl;
-	if (draft.api === "openai-responses" && draft.openAIResponsesStreamCompletionMode === "terminal-event") {
-		next.openAIResponsesStreamCompletionMode = "terminal-event";
-	} else {
-		delete next.openAIResponsesStreamCompletionMode;
-	}
 	if (draft.api === "openai-responses" && draft.openAIResponsesAutoRecoveryEnabled) {
 		next.openAIResponsesAutoRecoveryEnabled = true;
 	} else {

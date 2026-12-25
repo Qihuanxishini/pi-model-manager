@@ -15,7 +15,6 @@ export type ThinkingLevelMap = Partial<Record<ThinkingLevel, string | null>>;
 export type ReasoningMode = "enabled" | "disabled";
 export type AnthropicThinkingProtocol = "adaptive" | "legacy";
 export type OpenAIChatCompatibilityMode = "standard" | "compatible";
-export type OpenAIResponsesStreamCompletionMode = "standard" | "terminal-event";
 export type BuiltInClientHeaderProfileId = "claude-code" | "codex-cli" | "antigravity-cli";
 export type ClientHeaderProfileId = "recommended" | "disabled" | BuiltInClientHeaderProfileId | "custom";
 export type CompatSettings = Record<string, unknown>;
@@ -87,8 +86,6 @@ export interface StoredProvider {
 	customClientHeaders?: Record<string, string>;
 	httpProxyEnabled?: boolean;
 	httpProxyUrl?: string;
-	/** Responses 终态事件已完整转交后，是否主动结束本地 SSE 流。 */
-	openAIResponsesStreamCompletionMode?: OpenAIResponsesStreamCompletionMode;
 	/** 仅在跨资源、item ID 或加密状态错误后剥离旧 item ID 并重试一次，完整保留推理内容。 */
 	openAIResponsesAutoRecoveryEnabled?: boolean;
 	models: StoredModel[];
@@ -112,8 +109,6 @@ export interface ProviderDraft {
 	api: ApiKind;
 	/** Chat Completions 系统提示词兼容模式；standard 保持 Pi 默认判断。 */
 	openAIChatCompatibilityMode?: OpenAIChatCompatibilityMode;
-	/** Responses 流结束模式；terminal-event 不等待上游关闭连接。 */
-	openAIResponsesStreamCompletionMode?: OpenAIResponsesStreamCompletionMode;
 	openAIResponsesAutoRecoveryEnabled?: boolean;
 	baseUrl: string;
 	apiKey: string;

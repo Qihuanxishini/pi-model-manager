@@ -10,98 +10,6 @@ import { getProviderHttpProxyUrl, openTemporaryLocalProxyRoute } from "./local-p
 import { appendUrlPath, resolveRuntimeBaseUrl, validateRequestBaseUrl } from "./runtime-base-url.ts";
 import type { ApiKind, StoredProvider } from "./types.ts";
 
-const RESPONSES_TERMINAL_EVENTS = new Set([
-	"response.completed",
-	"response.incomplete",
-	"response.failed",
-	"error",
-]);
-
-function findSseFrameBoundary(buffer: Uint8Array, start: number): number {
-	for (let index = start; index < buffer.length; index += 1) {
-		if (buffer[index] === 10 && buffer[index + 1] === 10) return index + 2;
-		if (buffer[index] === 13 && buffer[index + 1] === 13) return index + 2;
-		if (buffer[index] === 13 && buffer[index + 1] === 10 && buffer[index + 2] === 13 && buffer[index + 3] === 10) return index + 4;
-	}
-	return -1;
-}
-
-function isResponsesTerminalFrame(frame: Uint8Array): boolean {
-	const text = new TextDecoder().decode(frame);
-	let eventType: string | undefined;
-	const dataLines: string[] = [];
-	for (const line of text.split(/\r?\n|\r/)) {
-		if (line.startsWith("event:")) eventType = line.slice("event:".length).trim();
-		if (line.startsWith("data:")) dataLines.push(line.slice("data:".length).trimStart());
-	}
-	if (eventType && RESPONSES_TERMINAL_EVENTS.has(eventType)) return true;
-	const data = dataLines.join("\n").trim();
-	if (!data || data === "[DONE]") return false;
-	try {
-		const parsed = JSON.parse(data) as { type?: unknown };
-		return typeof parsed.type === "string" && RESPONSES_TERMINAL_EVENTS.has(parsed.type);
-	} catch {
-		return false;
-	}
-}
-
-function wrapResponsesTerminalStream(response: Response): Response {
-	if (!response.body || !response.ok) return response;
-	const reader = response.body.getReader();
-	let buffer = new Uint8Array(4096);
-	let start = 0;
-	let end = 0;
-	let scan = 0;
-	let terminal = false;
-	const body = new ReadableStream<Uint8Array>({
-		async pull(controller) {
-			while (!terminal) {
-				const boundary = findSseFrameBoundary(buffer.subarray(0, end), scan);
-				if (boundary >= 0) {
-					const frame = buffer.slice(start, boundary);
-					start = scan = boundary;
-					terminal = isResponsesTerminalFrame(frame);
-					controller.enqueue(frame);
-					if (terminal) {
-						controller.close();
-						await reader.cancel().catch(() => {});
-					}
-					return;
-				}
-				// [喵喵喵]: 边界最长 4 字节，只重扫尾部；缓冲区按倍数扩容，避免长 frame 每个 chunk 都复制和重扫全量。
-				scan = Math.max(start, end - 3);
-				const next = await reader.read();
-				if (next.done) {
-					if (end > start) controller.enqueue(buffer.slice(start, end));
-					controller.close();
-					return;
-				}
-				if (end + next.value.length > buffer.length) {
-					const remaining = end - start;
-					if (remaining + next.value.length > buffer.length) {
-						const grown = new Uint8Array(Math.max(buffer.length * 2, remaining + next.value.length));
-						grown.set(buffer.subarray(start, end));
-						buffer = grown;
-					} else buffer.copyWithin(0, start, end);
-					scan -= start;
-					end = remaining;
-					start = 0;
-				}
-				buffer.set(next.value, end);
-				end += next.value.length;
-			}
-		},
-		cancel(reason) {
-			return reader.cancel(reason);
-		},
-	});
-	return new Response(body, {
-		status: response.status,
-		statusText: response.statusText,
-		headers: response.headers,
-	});
-}
-
 export function createProviderTransport(native: Provider, provider: StoredProvider): Provider {
 	const endpoints = new Map(provider.models.map((model) => {
 		const api = model.api ?? provider.api;
@@ -166,10 +74,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 			return stream(upstreamModel, context, options);
 		}
 		const usesCodexHeaders = model.api !== "google-generative-ai" && endpoint.profile === "codex-cli";
-		if (!proxyUrl
-			&& !usesCodexHeaders
-			&& model.api !== "anthropic-messages"
-			&& !(model.api === "openai-responses" && provider.openAIResponsesStreamCompletionMode === "terminal-event")) {
+		if (!proxyUrl && !usesCodexHeaders && model.api !== "anthropic-messages") {
 			return stream(upstreamModel, context, options);
 		}
 		const wrapFetch = (fetchImpl: typeof fetch): typeof fetch => async (input, init) => {
@@ -211,25 +116,15 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 				]);
 				await applyCodexRequestHeaders(request, model.api as ApiKind, options.sessionId, explicitHeaderNames);
 			}
-			let response: Response;
-			if (!proxyUrl) {
-				response = await fetchImpl(request);
-			} else {
-				const route = await openTemporaryLocalProxyRoute(native.id, request.url, proxyUrl);
-				try {
-					// [喵喵喵]: 经由本地代理转发时强制禁止自动跟随重定向，防止客户端绕过代理直连上游
-					response = await fetchImpl(new Request(route.url, new Request(request, { redirect: "manual" })));
-				} finally {
-					// [喵喵喵]: 收到响应头时转发端已经取得路由；删除查找项不会中断已建立的 SSE 流。
-					route.close();
-				}
+			if (!proxyUrl) return fetchImpl(request);
+			const route = await openTemporaryLocalProxyRoute(native.id, request.url, proxyUrl);
+			try {
+				// [喵喵喵]: 经由本地代理转发时强制禁止自动跟随重定向，防止客户端绕过代理直连上游
+				return await fetchImpl(new Request(route.url, new Request(request, { redirect: "manual" })));
+			} finally {
+				// [喵喵喵]: 收到响应头时转发端已经取得路由；删除查找项不会中断已建立的 SSE 流。
+				route.close();
 			}
-			if (model.api === "openai-responses"
-				&& provider.openAIResponsesStreamCompletionMode === "terminal-event") {
-				// [喵喵喵]: 某些中转已发出正式终态事件却保持连接；完整转交该 frame 后即可按协议结束本地流。
-				return wrapResponsesTerminalStream(response);
-			}
-			return response;
 		};
 		const onPayload = options.onPayload;
 		if (model.api === "google-generative-ai" && proxyUrl && onPayload) {

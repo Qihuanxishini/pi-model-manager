@@ -87,10 +87,6 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 		{ id: "compatible", label: t("兼容 · system"), description: t("兼容模式：系统提示词强制使用 system role，适合忽略 developer 的中转。") },
 	], (value) => { draft.openAIChatCompatibilityMode = value; }));
 	if (draft.api === "openai-responses") transport.push(
-		select("openAIResponsesStreamCompletionMode", t("流结束兼容"), draft.openAIResponsesStreamCompletionMode ?? "standard", [
-			{ id: "standard", label: t("标准 · 等待连接关闭"), description: t("标准模式：等待上游正常结束流。若回复完成后长期卡住，可启用兼容模式。") },
-			{ id: "terminal-event", label: t("兼容 · 终态即结束"), description: t("兼容模式：正式终态事件已转交后主动结束，不等待上游关闭连接。") },
-		], (value) => { draft.openAIResponsesStreamCompletionMode = value; }),
 		toggle("openAIResponsesAutoRecoveryEnabled", t("跨资源自动恢复"), draft.openAIResponsesAutoRecoveryEnabled ?? false, (value) => { draft.openAIResponsesAutoRecoveryEnabled = value; },
 			t("开启 — 仅在指定错误后剥离旧 item ID 并重试一次，保留思维链")),
 	);

@@ -11,7 +11,6 @@ import { mergeModelRequestHeaders, RESERVED_REQUEST_HEADER_PROFILE_IDS } from ".
 import { toNativeBaseUrl } from "./runtime-base-url.ts";
 import type {
 	ClientHeaderProfileId,
-	OpenAIResponsesStreamCompletionMode,
 	OpenAIServiceTier,
 	StateDocument,
 	StoredModel,
@@ -33,7 +32,6 @@ interface ProviderMetadata {
 	customClientHeaders?: Record<string, string>;
 	httpProxyEnabled?: boolean;
 	httpProxyUrl?: string;
-	openAIResponsesStreamCompletionMode?: OpenAIResponsesStreamCompletionMode;
 	openAIResponsesAutoRecoveryEnabled?: boolean;
 	anthropicApiRoot?: boolean;
 }
@@ -122,11 +120,6 @@ function readProviderMetadata(raw: unknown, path: string): ProviderMetadata {
 	if (httpProxyEnabled !== undefined) metadata.httpProxyEnabled = httpProxyEnabled;
 	const httpProxyUrl = readOptionalString(raw, "httpProxyUrl", path);
 	if (httpProxyUrl !== undefined) metadata.httpProxyUrl = httpProxyUrl;
-	const mode = readOptionalString(raw, "openAIResponsesStreamCompletionMode", path);
-	if (mode !== undefined) {
-		if (mode !== "standard" && mode !== "terminal-event") fail(`${path}.openAIResponsesStreamCompletionMode`, t("未知 Responses 流结束模式：{value}", { value: mode }));
-		metadata.openAIResponsesStreamCompletionMode = mode;
-	}
 	const autoRecoveryEnabled = readOptionalBoolean(raw, "openAIResponsesAutoRecoveryEnabled", path);
 	if (autoRecoveryEnabled !== undefined) metadata.openAIResponsesAutoRecoveryEnabled = autoRecoveryEnabled;
 	return metadata;
@@ -210,9 +203,6 @@ function extractProviderMetadata(provider: StoredProvider): ProviderMetadata {
 	if (provider.httpProxyEnabled) metadata.httpProxyEnabled = true;
 	const httpProxyUrl = provider.httpProxyUrl?.trim();
 	if (httpProxyUrl) metadata.httpProxyUrl = httpProxyUrl;
-	if (provider.openAIResponsesStreamCompletionMode === "terminal-event") {
-		metadata.openAIResponsesStreamCompletionMode = "terminal-event";
-	}
 	if (provider.openAIResponsesAutoRecoveryEnabled) metadata.openAIResponsesAutoRecoveryEnabled = true;
 	return metadata;
 }
