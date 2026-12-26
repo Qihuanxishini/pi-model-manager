@@ -3,6 +3,7 @@
 // /model-manager 的模型配置事务层。这里集中处理 models.json/state.json 持久化、
 // Pi runtime provider 注册同步、enabledModels 同步和模型救援；TUI 只负责收集用户意图。
 
+import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { formatUnknownError } from "./common.ts";
 import { isBuiltinProviderId } from "./builtin-model-catalog.ts";
@@ -110,6 +111,11 @@ export async function saveProviderConfiguration(
 			assertTargetUnchanged(baseline.requestHeaderProfiles[draft.requestHeaderProfileId], latest.requestHeaderProfiles[draft.requestHeaderProfileId]);
 		}
 		const document = upsertProviderInDocument(latest, oldProviderId, draft);
+		const rotation = document.providers[draft.providerId]?.sessionRotation;
+		// [喵喵喵]: 关闭再开启或接入 ID 被复用时，不认领旧进度；普通保存不重置。
+		if (rotation && (oldProviderId !== draft.providerId || !latest.providers[oldProviderId]?.sessionRotation)) {
+			rotation.scope = randomUUID();
+		}
 		return { document, changedProviderIds: [draft.providerId], removedProviderIds: [] };
 	};
 	const commit = oldProviderId && oldProviderId !== draft.providerId

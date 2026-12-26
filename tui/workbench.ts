@@ -232,7 +232,8 @@ class WorkbenchController {
 			const latest = await readState();
 			if (this.window.disposed) return;
 			if (edit.kind === "provider") {
-				if (!this.validate(validateProviderDraft(edit.draft, latest, this.builtins, edit.originalId), "providerId")) return;
+				const errors = validateProviderDraft(edit.draft, latest, this.builtins, edit.originalId);
+				if (!this.validate(errors, errors[0] === t("最少请求次数不能大于最多请求次数") ? "sessionRotation.max" : "providerId")) return;
 				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveProviderConfiguration(this.pi, this.ctx, edit.draft, edit.originalId, baseline)), true);
 				edit.originalId = edit.draft.providerId;
 				this.providerId = edit.draft.providerId;

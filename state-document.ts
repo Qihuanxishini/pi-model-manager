@@ -17,6 +17,7 @@ import {
 	isCommandConfigValue,
 } from "./config-value-reference.ts";
 import { joinLocalizedList, t } from "./i18n.ts";
+import { rotationDraft, rotationFromDraft, rotationKey, validateRotation } from "./session-rotation-settings.ts";
 import { RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts";
 import { findPresetForApi } from "./presets/providers.ts";
 import { normalizeThinkingLevelMap } from "./presets/thinking.ts";
@@ -92,6 +93,7 @@ export function createProviderDraft(api: ApiKind = "openai-responses"): Provider
 		httpProxyEnabled: false,
 		httpProxyUrl: DEFAULT_PROVIDER_HTTP_PROXY_URL,
 		openAIResponsesAutoRecoveryEnabled: false,
+		sessionRotation: rotationDraft(),
 	};
 }
 
@@ -112,6 +114,7 @@ export function createProviderDraftFromStored(providerId: string, stored: Stored
 		httpProxyEnabled: stored.httpProxyEnabled ?? false,
 		httpProxyUrl: stored.httpProxyUrl?.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL,
 		openAIResponsesAutoRecoveryEnabled: stored.openAIResponsesAutoRecoveryEnabled ?? false,
+		sessionRotation: rotationDraft(stored.sessionRotation),
 	};
 }
 
@@ -233,7 +236,9 @@ export function validateProviderDraft(
 
 	if (!draft.baseUrl.trim()) errors.push(t("Base URL 不能为空"));
 	else validateUrl(draft.baseUrl.trim(), "Base URL", errors);
-
+	const rotation = rotationFromDraft(draft);
+	const rotationError = rotation && validateRotation(rotation);
+	if (rotationError) errors.push(rotationError);
 
 	if (draft.clientHeaderProfile === "custom") {
 		const profileId = draft.requestHeaderProfileId?.trim();
@@ -305,6 +310,7 @@ export function getProviderChangeWarnings(
 		&& (current.openAIResponsesAutoRecoveryEnabled ?? false) !== (draft.openAIResponsesAutoRecoveryEnabled ?? false)) {
 		changes.push(t("跨资源自动恢复"));
 	}
+	if (rotationKey(current.sessionRotation) !== rotationKey(rotationFromDraft(draft))) changes.push(t("会话 ID 轮换"));
 	if ((current.clientHeaderProfile ?? "recommended") !== draft.clientHeaderProfile
 		|| (current.requestHeaderProfileId ?? "") !== (draft.requestHeaderProfileId ?? ""))
 		changes.push(t("请求头"));
@@ -366,6 +372,11 @@ function buildProviderFromDraft(
 	} else {
 		delete next.openAIResponsesAutoRecoveryEnabled;
 	}
+	const rotation = rotationFromDraft(draft);
+	if (rotation) {
+		if (current?.sessionRotation?.scope) rotation.scope = current.sessionRotation.scope;
+		next.sessionRotation = rotation;
+	} else delete next.sessionRotation;
 	if (draft.clientHeaderProfile === "custom" && draft.requestHeaderProfileId?.trim()) {
 		next.requestHeaderProfileId = draft.requestHeaderProfileId.trim();
 	} else {

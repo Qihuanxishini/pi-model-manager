@@ -3,6 +3,7 @@ node_modules/
 
 # Pi local runtime state and machine-specific metadata
 state.json
+session-rotation.sqlite*
 bootstrap-meta.json
 
 # Private request-capture tooling is intentionally not published

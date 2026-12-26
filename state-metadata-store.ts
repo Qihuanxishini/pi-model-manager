@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { cloneJson, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
 import { readStableTextFileSnapshot, type FileSignature } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
+import { validateRotation } from "./session-rotation-settings.ts";
 import { getGeneratedCustomHeaders } from "./model-request-headers.ts";
 import { isChatModelEntry, type ModelsJsonDocument } from "./models-json-manager.ts";
 import { mergeModelRequestHeaders, RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts";
@@ -33,6 +34,7 @@ interface ProviderMetadata {
 	httpProxyEnabled?: boolean;
 	httpProxyUrl?: string;
 	openAIResponsesAutoRecoveryEnabled?: boolean;
+	sessionRotation?: StoredProvider["sessionRotation"];
 	anthropicApiRoot?: boolean;
 }
 
@@ -122,6 +124,11 @@ function readProviderMetadata(raw: unknown, path: string): ProviderMetadata {
 	if (httpProxyUrl !== undefined) metadata.httpProxyUrl = httpProxyUrl;
 	const autoRecoveryEnabled = readOptionalBoolean(raw, "openAIResponsesAutoRecoveryEnabled", path);
 	if (autoRecoveryEnabled !== undefined) metadata.openAIResponsesAutoRecoveryEnabled = autoRecoveryEnabled;
+	if (raw.sessionRotation !== undefined) {
+		const error = validateRotation(raw.sessionRotation);
+		if (error) fail(`${path}.sessionRotation`, error);
+		metadata.sessionRotation = raw.sessionRotation as StoredProvider["sessionRotation"];
+	}
 	return metadata;
 }
 
@@ -204,6 +211,7 @@ function extractProviderMetadata(provider: StoredProvider): ProviderMetadata {
 	const httpProxyUrl = provider.httpProxyUrl?.trim();
 	if (httpProxyUrl) metadata.httpProxyUrl = httpProxyUrl;
 	if (provider.openAIResponsesAutoRecoveryEnabled) metadata.openAIResponsesAutoRecoveryEnabled = true;
+	if (provider.api === "openai-responses" && provider.sessionRotation) metadata.sessionRotation = cloneJson(provider.sessionRotation);
 	return metadata;
 }
 

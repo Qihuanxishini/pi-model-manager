@@ -19,6 +19,16 @@ export type BuiltInClientHeaderProfileId = "claude-code" | "codex-cli" | "antigr
 export type ClientHeaderProfileId = "recommended" | "disabled" | BuiltInClientHeaderProfileId | "custom";
 export type CompatSettings = Record<string, unknown>;
 export type OpenAIServiceTier = "priority" | "ultrafast";
+export type SessionRotation = (
+	| { mode: "fixed"; interval: number }
+	| { mode: "random"; min: number; max: number }
+) & { scope?: string };
+export interface SessionRotationDraft {
+	mode: "off" | SessionRotation["mode"];
+	interval: number;
+	min: number;
+	max: number;
+}
 
 export const DEFAULT_PROVIDER_HTTP_PROXY_URL = "http://127.0.0.1:7890";
 
@@ -88,6 +98,7 @@ export interface StoredProvider {
 	httpProxyUrl?: string;
 	/** 仅在跨资源、item ID 或加密状态错误后剥离旧 item ID 并重试一次，完整保留推理内容。 */
 	openAIResponsesAutoRecoveryEnabled?: boolean;
+	sessionRotation?: SessionRotation;
 	models: StoredModel[];
 	/** [喵喵喵]: 仅用于接入级提示，非对话模型的原始定义始终留在 models.json。 */
 	nonChatModelCount?: number;
@@ -110,6 +121,7 @@ export interface ProviderDraft {
 	/** Chat Completions 系统提示词兼容模式；standard 保持 Pi 默认判断。 */
 	openAIChatCompatibilityMode?: OpenAIChatCompatibilityMode;
 	openAIResponsesAutoRecoveryEnabled?: boolean;
+	sessionRotation?: SessionRotationDraft;
 	baseUrl: string;
 	apiKey: string;
 	authHeader: boolean;

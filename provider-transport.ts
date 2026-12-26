@@ -1,7 +1,8 @@
 // 在 Pi 已构造请求后选择传输路线；协议判断始终使用真实网关地址。
 
-import { lazyStream, type Provider } from "@earendil-works/pi-ai";
-import { isObjectRecord } from "./common.ts";
+import { lazyStream, type AssistantMessage, type Provider } from "@earendil-works/pi-ai";
+import { formatUnknownError, isObjectRecord } from "./common.ts";
+import { beginRotation, type RotationAttempt } from "./session-rotation-store.ts";
 import { getClaudeCodeSessionId } from "./claude-code-compat.ts";
 import { applyCodexRequestHeaders } from "./codex-compat.ts";
 import { mergeModelRequestHeaders, resolveClientHeaderProfile } from "./presets/client-headers.ts";
@@ -20,7 +21,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 	}));
 	const proxyUrl = provider.httpProxyEnabled ? getProviderHttpProxyUrl(provider) : undefined;
 
-	const wrap = (stream: Provider["streamSimple"], simple: boolean): Provider["streamSimple"] => (model, context, options = {}) => lazyStream(model, async () => {
+	const start = (stream: Provider["streamSimple"], simple: boolean, ...[model, context, options = {}]: Parameters<Provider["streamSimple"]>) => {
 		const endpoint = endpoints.get(model.id);
 		if (!endpoint || endpoint.api !== model.api) throw new Error(t("请求模型不属于当前接入配置：{modelId}", { modelId: model.id }));
 		validateRequestBaseUrl(endpoint.baseUrl);
@@ -142,7 +143,50 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 			};
 		}
 		return stream(upstreamModel, context, { ...options, fetch: wrapFetch(options.fetch ?? globalThis.fetch) });
-	});
+	};
+
+	const wrap = (stream: Provider["streamSimple"], simple: boolean): Provider["streamSimple"] => (model, context, options = {}) => {
+		const rule = provider.managed && provider.api === "openai-responses" && model.api === "openai-responses" && provider.sessionRotation;
+		const localId = options.sessionId;
+		if (!rule || !localId) return lazyStream(model, async () => start(stream, simple, model, context, options));
+
+		let attempt: RotationAttempt | undefined;
+		let completed = false;
+		const finish = (result?: AssistantMessage) => {
+			if (!attempt) return;
+			const current = attempt;
+			attempt = undefined;
+			try {
+				current.finish(completed && (result?.stopReason === "stop" || result?.stopReason === "toolUse")
+					&& (result.rawStopReason === undefined || result.rawStopReason === "completed"));
+			} catch (error) {
+				// [喵喵喵]: 已完成的回复不能因本地写盘失败而触发上游重试。
+				process.emitWarning(t("保存轮换进度失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager");
+			}
+		};
+		return lazyStream(model, async () => {
+			// [喵喵喵]: 一次原生调用（含内部重试）共用一个发送副本，缓存键和默认协议头均由该副本派生。
+			attempt = await beginRotation(localId, native.id, rule, options.signal);
+			options.signal?.throwIfAborted();
+			return start(stream, simple, model, context, {
+				...options,
+				sessionId: attempt.sessionId,
+				onProviderStreamEvent(event, requestModel) {
+					// [喵喵喵]: 缺少 status 时 Pi 将 response.incomplete 也映射成 stop，必须同时确认原始完成事件和最终结果。
+					if (isObjectRecord(event) && (event.type === "response.completed" || event.type === "response.incomplete")) {
+						completed = event.type === "response.completed";
+					}
+					return options.onProviderStreamEvent?.(event, requestModel);
+				},
+			});
+		}, {
+			onEvent(event) {
+				if (event.type === "done") finish(event.message);
+				else if (event.type === "error") finish();
+			},
+			onResult: finish,
+		}, options.signal);
+	};
 
 	return {
 		...native,

@@ -2,6 +2,7 @@ import { t } from "../i18n.ts";
 import { switchProviderDraftApiPreset } from "../presets/providers.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
 import { resolveProviderDraftBaseUrl, validateRequestBaseUrl } from "../runtime-base-url.ts";
+import { rotationDraft, validRotationCount } from "../session-rotation-settings.ts";
 import { DEFAULT_PROVIDER_HTTP_PROXY_URL, type ProviderDraft, type ModelDraft, type StateDocument, type ClientHeaderProfileId } from "../types.ts";
 import { describeProfile, getApiChoices, getBuiltInProfileChoices, maskSecret } from "./ui-helpers.ts";
 import { CONTEXT_WINDOW_PRESETS, MAX_TOKENS_PRESETS, cycleNumericPreset, parsePositiveIntegerWithUnit } from "./model-values.ts";
@@ -26,6 +27,25 @@ function toggle(id: string, label: string, value: boolean, apply: (value: boolea
 	return select(id, label, value ? "on" : "off", [
 		{ id: "off", label: t("关闭") }, { id: "on", label: t("开启") },
 	], (value) => apply(value === "on"), description);
+}
+
+function rotationFields(draft: ProviderDraft): WorkbenchRow[] {
+	const rule = draft.sessionRotation ?? rotationDraft();
+	const rows = [select("sessionRotation", t("会话 ID 轮换"), rule.mode, [
+		{ id: "off", label: t("关闭"), description: t("沿用 Pi 会话 ID，不计数。") },
+		{ id: "fixed", label: t("固定次数"), description: t("首轮用原 ID，成功达到指定次数后换号。") },
+		{ id: "random", label: t("随机次数"), description: t("首轮用原 ID，每轮在区间内抽一次目标次数。") },
+	], (mode) => { draft.sessionRotation = { ...rule, mode }; })];
+	function count(key: "interval" | "min" | "max", label: string): WorkbenchRow {
+		const row = text(`sessionRotation.${key}`, label, String(rule[key]), (value) => {
+			if (!/^\d+$/.test(value) || !validRotationCount(Number(value))) throw new Error(t("请输入 1～999999 之间的整数"));
+			rule[key] = Number(value);
+		}, t("只计成功回复，重试不重复计数。本地会话不变。"));
+		return { ...row, value: t("{count} 次", { count: rule[key] }) };
+	}
+	if (rule.mode === "fixed") rows.push(count("interval", t("轮换间隔")));
+	if (rule.mode === "random") rows.push(count("min", t("最少请求次数")), count("max", t("最多请求次数")));
+	return rows;
 }
 
 export function providerFields(draft: ProviderDraft, isNewProvider: boolean, profiles: StateDocument["requestHeaderProfiles"], clearKey: () => void, keyVisibility: { visible: boolean; toggle: () => void }): WorkbenchRow[] {
@@ -89,6 +109,7 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 	if (draft.api === "openai-responses") transport.push(
 		toggle("openAIResponsesAutoRecoveryEnabled", t("跨资源自动恢复"), draft.openAIResponsesAutoRecoveryEnabled ?? false, (value) => { draft.openAIResponsesAutoRecoveryEnabled = value; },
 			t("开启 — 仅在指定错误后剥离旧 item ID 并重试一次，保留思维链")),
+		...rotationFields(draft),
 	);
 	return [...basics, ...authentication.map((row) => ({ ...row, group: ui("认证与请求头", "Authentication & headers") })), ...transport.map((row) => ({ ...row, group: ui("传输与兼容", "Transport & compatibility") }))];
 }

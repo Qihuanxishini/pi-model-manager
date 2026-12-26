@@ -13,12 +13,33 @@ import { resetClaudeCodeMetadataSession } from "./claude-code-compat.ts";
 import { closeLocalProxyServer } from "./local-proxy-service.ts";
 import { registerAllFromState, registerCatalogFromState } from "./provider-registrar.ts";
 import { createRequestPipeline } from "./request-pipeline.ts";
+import { rotationKey } from "./session-rotation-settings.ts";
+import { cleanRotationProgress, readRotationProgress } from "./session-rotation-store.ts";
 import { readState } from "./state-store.ts";
 import { runWorkbench } from "./tui/workbench.ts";
 
 async function prepareConfiguration(): Promise<void> {
 	await recoverPendingConfigurationTransaction();
 	await syncManagedThinkingMaps();
+}
+
+async function rotationSummary(sessionId: string, currentProvider?: string): Promise<string> {
+	const { providers } = await readState();
+	const progress = new Map(readRotationProgress(sessionId).map((row) => [row.provider, row]));
+	const lines: string[] = [];
+	for (const [id, provider] of Object.entries(providers)) {
+		const rule = provider.sessionRotation;
+		if (!rule) continue;
+		const saved = progress.get(id);
+		const active = saved?.scope === (rule.scope ?? "") && saved.rule === rotationKey(rule) ? saved : undefined;
+		const target = active?.target ?? (rule.mode === "fixed" ? rule.interval : `${rule.min}–${rule.max}`);
+		const line = t("{provider} · 本轮成功 {used}/{target} · 累计 {total}", {
+			provider: id, used: active?.used ?? 0, target, total: active?.total ?? 0,
+		}) + (active && active.used >= active.target ? ` · ${t("下次请求换 ID")}` : "");
+		if (id === currentProvider) lines.unshift(`› ${line}`);
+		else lines.push(line);
+	}
+	return lines.join("\n") || t("还没有接入开启会话 ID 轮换。");
 }
 
 export default async function modelManagerExtension(pi: ExtensionAPI): Promise<void> {
@@ -82,6 +103,38 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 				return;
 			}
 			await runWorkbench(pi, ctx);
+		},
+	});
+
+	pi.registerCommand("model-manager-session-rotation", {
+		description: t("查看当前会话各接入的成功请求次数"),
+		handler: async (_args, ctx) => {
+			if (!ctx.hasUI) return;
+			try {
+				ctx.ui.notify(await rotationSummary(ctx.sessionManager.getSessionId(), ctx.model?.provider), "info");
+			} catch (error) {
+				ctx.ui.notify(t("无法读取轮换进度：{error}", { error: formatUnknownError(error) }), "error");
+			}
+		},
+	});
+
+	pi.registerCommand("model-manager-session-rotation-clean", {
+		description: t("清理 30 天前的轮换记录，加 all 清理全部"),
+		handler: async (args, ctx) => {
+			if (!ctx.hasUI) return;
+			const all = args.trim() === "all";
+			if (args.trim() && !all) {
+				ctx.ui.notify(t("用法：/model-manager-session-rotation-clean [all]"), "error");
+				return;
+			}
+			const title = all ? t("清理所有会话的轮换记录，包括当前会话？") : t("清理其他会话中 30 天未更新的轮换记录？");
+			if (!await ctx.ui.confirm(title, t("跳过正在请求的记录。清理后从原 ID 重新计数，不删除聊天或配置。"))) return;
+			try {
+				const count = cleanRotationProgress(ctx.sessionManager.getSessionId(), all);
+				ctx.ui.notify(t("已清理 {count} 条轮换记录。", { count }), "info");
+			} catch (error) {
+				ctx.ui.notify(t("清理轮换记录失败：{error}", { error: formatUnknownError(error) }), "error");
+			}
 		},
 	});
 }

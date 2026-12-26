@@ -21,6 +21,8 @@
     "state-metadata-store.ts",
     "state-cache.ts",
     "state-document.ts",
+    "session-rotation-settings.ts",
+    "session-rotation-store.ts",
     "openai-responses-recovery.ts",
     "openai-responses-payload.ts",
     "openai-service-tier.ts",

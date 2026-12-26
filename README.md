@@ -37,6 +37,7 @@
 - 支持 Anthropic Adaptive Thinking 与 Legacy Thinking。
 - 所有协议统一开放 `minimal / low / medium / high / xhigh / max`，按用户选择的同名档位发送（协议需要时调整大小写）；不按模型 ID 或已有 `thinkingLevelMap` 限制，是否支持由上游判断。
 - 为 OpenAI Responses 模型选择标准、Fast（`priority`）或 Ultrafast（`ultrafast`）速度档位。
+- 为 OpenAI Responses 接入按成功请求次数轮换对外会话 ID，支持固定次数或随机区间。
 - 为每个接入单独配置直连或 HTTP(S) 代理。
 - 提供自动推荐、禁用、Claude Code、Codex、Antigravity CLI 和自定义请求头模式。
 - API key 支持字面值、`$ENV_VAR` / `${ENV_VAR}` 和 Pi 的 `!command` 引用。
@@ -131,6 +132,23 @@ Anthropic 标准端点在写入 `models.json` 时转换为 Pi 原生 SDK 所需�
 
 代理出站使用 Node 原生 Agent，同一接入、代理地址和上游协议下的请求可复用连接。修改代理地址后新请求使用新池；旧池无在途请求并空闲 30 秒后回收。临时路由清理不会中断 SSE；会话关闭会中止在途转发并释放连接池。切换代理软件内的节点是否中断旧连接由该软件控制，插件不监听节点选择。
 
+### Responses 会话 ID 轮换
+
+在 `/model-manager` → 编辑接入 → 传输与兼容中设置，限 `openai-responses`，默认关闭。按 `← / →` 选择固定次数（默认 100）或随机次数（默认 80～100），按 `Enter` 编辑，`Ctrl+S` 保存。可填 1～999999 的整数。随机区间包含两端，每轮首次请求时只抽一次目标。
+
+- 首轮沿用 Pi 原 ID。以固定 100 次为例，第 100 次成功仍用原 ID，下一次请求才换新 ID。只换发送副本，不改本地会话或上下文。
+- 只计完整成功的模型调用。失败、取消、断流、输出被截断都不计；重试或跨资源恢复后成功只计 1 次。成功返回工具调用、执行工具后再次成功请求模型，各计 1 次。
+- 每个本地会话按接入独立计数，同一接入的 Responses 模型共享进度。重启或 `/reload` 后接续。修改次数或模式后，下次请求换新 ID 并重新计数；关闭后恢复原 ID，再开启从首轮开始。
+- 默认会话头和 `prompt_cache_key`（若发送）随 ID 变化，显式请求头和其他插件的覆盖或删除仍优先。轮换可能降低缓存命中率，或让依赖服务端状态的接入无法识别旧记录。跨资源自动恢复保持独立。
+
+| 命令 | 作用 |
+| --- | --- |
+| `/model-manager-session-rotation` | 查看当前会话各已开启接入的本轮成功次数、目标和累计次数。`›` 标记当前接入，随机目标未抽取时显示范围。 |
+| `/model-manager-session-rotation-clean` | 确认后清理其他会话中 30 天未更新的轮换记录。 |
+| `/model-manager-session-rotation-clean all` | 确认后清理所有会话的轮换记录，包括当前会话。 |
+
+清理跳过正在请求的记录，不删除聊天或配置。被清理的记录下次从原 ID 重新计数。
+
 ### Chat 协议兼容
 
 当 API 协议为 `openai-completions`（OpenAI Chat）时，接入编辑器会显示「协议兼容」。用 `←` / `→` 切换，或按 `Enter` 查看完整说明；该设置作用于接入内的所有模型。
@@ -202,7 +220,8 @@ Antigravity CLI 方案仅提供客户端身份 UA，不接入其 OAuth、Cloud C
 | 路径 | 用途 |
 | --- | --- |
 | `~/.pi/agent/models.json` | Pi 原生接入与模型定义；模型配置的唯一权威来源 |
-| `~/.pi/agent/extensions/pi-model-manager/state.json` | 请求头选择、自定义请求头、代理开关、Responses 速度档位和 Anthropic 自定义端点标记等私有元数据 |
+| `~/.pi/agent/extensions/pi-model-manager/state.json` | 请求头选择、自定义请求头、代理开关、Responses 速度档位与轮换规则、Anthropic 自定义端点标记等私有元数据 |
+| `~/.pi/agent/extensions/pi-model-manager/session-rotation.sqlite` | 按需创建。每个会话与接入组合只保留当前进度和临时在途标记，不保存历史 ID 列表或对话内容。 |
 
 扩展只会为明确受管理的 Provider 生成请求头、代理路由和动态注册配置。所有权由 `state.json` 的受管理 ID 与 `models.json` Provider 节点中的 `piModelManager.managed` 标记共同确认，防止已删除的 Provider ID 在日后被同名原生配置复用时遭到插件接管。没有这些所有权信息的原生 Provider 保持未管理，其已有 Header 和未知原生字段不会因保存其它配置而被改写；Pi 内置 Provider 不在本扩展中提供编辑或删除入口。
 

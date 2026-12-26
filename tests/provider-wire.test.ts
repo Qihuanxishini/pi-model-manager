@@ -340,6 +340,45 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 	}
 });
 
+test("真实 Pi：Responses 未完成不计数，重试成功只加一次，下一次请求才轮换", { skip: !realRuntime, timeout: 15_000 }, async () => {
+	const { readRotationProgress } = await import("../session-rotation-store.ts");
+	const config: StoredProvider = { ...provider("openai-responses", "https://gateway.invalid/v1"), clientHeaderProfile: "codex-cli", sessionRotation: { mode: "fixed", interval: 1 } };
+	const id = "rotation-wire";
+	const modelsPath = await writeStateFixture({ version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {} });
+	const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, refreshOnCreate: false, allowModelNetwork: false });
+	const pi = { registerProvider: (native: any) => runtime.registerNativeProvider(native), unregisterProvider: (name: string) => runtime.unregisterProvider(name) } as any;
+	const sessionId = "local-rotation-session";
+	const ids: string[] = [];
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init);
+		const body = await request.json();
+		ids.push(body.prompt_cache_key);
+		for (const name of ["session-id", "thread-id", "x-client-request-id"]) assert.equal(request.headers.get(name), body.prompt_cache_key);
+		if (ids.length === 2) return new Response("busy", { status: 503, headers: { "retry-after-ms": "1" } });
+		const data = ids.length === 1 ? 'data: {"type":"response.incomplete","response":{"output":[]}}\n\n' : sse(config.api);
+		return new Response(data, { headers: { "content-type": "text/event-stream" } });
+	};
+	try {
+		await reconcileProvider(pi, id, config);
+		const model = runtime.getModel(id, config.models[0]!.id)!;
+		const options = { sessionId, maxRetries: 1 };
+		const send = () => runtime.streamSimple(model, context as any, options).result();
+		await send();
+		assert.equal(readRotationProgress(sessionId)[0]?.total, 0);
+		assert.equal((await send()).stopReason, "stop");
+		assert.deepEqual(ids, [sessionId, sessionId, sessionId]);
+		assert.equal(readRotationProgress(sessionId)[0]?.total, 1);
+		assert.equal((await send()).stopReason, "stop");
+		assert.match(ids[3]!, /^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+		assert.equal(options.sessionId, sessionId);
+		assert.equal(readRotationProgress(sessionId)[0]?.total, 2);
+	} finally {
+		globalThis.fetch = originalFetch;
+		unregisterManagedProvider(pi, id);
+	}
+});
+
 test("真实 Pi：ClaudeCode 会话头与实际 JSON metadata 一致，不受发送前会话重置影响", { skip: !realRuntime, timeout: 15_000 }, async () => {
 	const config = { ...provider("anthropic-messages", "http://gateway.invalid/v1"), clientHeaderProfile: "claude-code" as const };
 	const state = { version: 2 as const, providers: { "session-wire": config }, managedProviderIds: ["session-wire"], requestHeaderProfiles: {} };

@@ -226,6 +226,9 @@ async function buildStoredProviderFromModelsJson(
 	if (managed && providerMetadata?.openAIResponsesAutoRecoveryEnabled !== undefined) {
 		provider.openAIResponsesAutoRecoveryEnabled = providerMetadata.openAIResponsesAutoRecoveryEnabled;
 	}
+	if (managed && provider.api === "openai-responses" && providerMetadata?.sessionRotation) {
+		provider.sessionRotation = cloneJson(providerMetadata.sessionRotation);
+	}
 	return provider;
 }
 
