@@ -68,7 +68,8 @@ function releaseExitedProcesses(db: DatabaseSync): void {
 
 export interface RotationAttempt {
 	sessionId: string;
-	finish(success: boolean): void;
+	recordRequest(): void;
+	finish(): void;
 }
 
 function reserve(db: DatabaseSync, sessionId: string, provider: string, rule: SessionRotation): RotationAttempt | undefined {
@@ -81,7 +82,7 @@ function reserve(db: DatabaseSync, sessionId: string, provider: string, rule: Se
 	const pending = Number(db.prepare("SELECT count(*) AS n FROM pending WHERE session = ? AND provider = ?").get(session, provider)!.n);
 	const first = !current || current.scope !== scope;
 	const changed = first || current.rule !== policy;
-	// [喵喵喵]: 在途请求只占名额，不加成功数。只在剩余名额耗尽或换配置时等待，避免两个窗口同时拿到最后一次。
+	// [喵喵喵]: 在途请求按一次待发出调用预留名额，避免两个窗口抢占最后名额或在旧请求收尾前提前轮换。
 	if (pending && (changed || current.used + pending >= current.target)) return undefined;
 	let remote = current?.remote;
 	if (changed || current.used >= current.target) {
@@ -93,17 +94,22 @@ function reserve(db: DatabaseSync, sessionId: string, provider: string, rule: Se
 	const token = randomUUID();
 	db.prepare("INSERT INTO pending VALUES (?, ?, ?, ?)").run(session, provider, token, process.pid);
 	db.exec("COMMIT");
+	let closed = false;
 	return {
 		sessionId: remote ?? sessionId,
-		finish(success) {
-			withDatabase((connection) => {
-				connection.exec("BEGIN IMMEDIATE");
-				const deleted = connection.prepare("DELETE FROM pending WHERE session = ? AND provider = ? AND token = ?").run(session, provider, token);
-				if (success && deleted.changes) {
-					connection.prepare("UPDATE progress SET used = used + 1, total = total + 1, updated = ? WHERE session = ? AND provider = ?")
-						.run(Date.now(), session, provider);
-				}
-				connection.exec("COMMIT");
+		recordRequest() {
+			// [喵喵喵]: 占位存续期间本行不会被轮换或清理，实际发出一次 HTTP 请求就加一次消耗。
+			if (closed) return;
+			withDatabase((db) => {
+				db.prepare("UPDATE progress SET used = used + 1, total = total + 1, updated = ? WHERE session = ? AND provider = ?")
+					.run(Date.now(), session, provider);
+			});
+		},
+		finish() {
+			if (closed) return;
+			closed = true;
+			withDatabase((db) => {
+				db.prepare("DELETE FROM pending WHERE session = ? AND provider = ? AND token = ?").run(session, provider, token);
 			});
 		},
 	};

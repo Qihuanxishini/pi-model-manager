@@ -33,14 +33,14 @@ function rotationFields(draft: ProviderDraft): WorkbenchRow[] {
 	const rule = draft.sessionRotation ?? rotationDraft();
 	const rows = [select("sessionRotation", t("会话 ID 轮换"), rule.mode, [
 		{ id: "off", label: t("关闭"), description: t("沿用 Pi 会话 ID，不计数。") },
-		{ id: "fixed", label: t("固定次数"), description: t("首轮用原 ID，成功达到指定次数后换号。") },
+		{ id: "fixed", label: t("固定次数"), description: t("首轮用原 ID，发出的请求达到指定次数后换号。") },
 		{ id: "random", label: t("随机次数"), description: t("首轮用原 ID，每轮在区间内抽一次目标次数。") },
 	], (mode) => { draft.sessionRotation = { ...rule, mode }; })];
 	function count(key: "interval" | "min" | "max", label: string): WorkbenchRow {
 		const row = text(`sessionRotation.${key}`, label, String(rule[key]), (value) => {
 			if (!/^\d+$/.test(value) || !validRotationCount(Number(value))) throw new Error(t("请输入 1～999999 之间的整数"));
 			rule[key] = Number(value);
-		}, t("只计成功回复，重试不重复计数。本地会话不变。"));
+		}, t("按实际发出的请求计数，失败和重试也会计入。本地会话不变。"));
 		return { ...row, value: t("{count} 次", { count: rule[key] }) };
 	}
 	if (rule.mode === "fixed") rows.push(count("interval", t("轮换间隔")));

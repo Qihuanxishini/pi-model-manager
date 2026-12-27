@@ -33,7 +33,7 @@ async function rotationSummary(sessionId: string, currentProvider?: string): Pro
 		const saved = progress.get(id);
 		const active = saved?.scope === (rule.scope ?? "") && saved.rule === rotationKey(rule) ? saved : undefined;
 		const target = active?.target ?? (rule.mode === "fixed" ? rule.interval : `${rule.min}–${rule.max}`);
-		const line = t("{provider} · 本轮成功 {used}/{target} · 累计 {total}", {
+		const line = t("{provider} · 本轮调用 {used}/{target} · 累计 {total}", {
 			provider: id, used: active?.used ?? 0, target, total: active?.total ?? 0,
 		}) + (active && active.used >= active.target ? ` · ${t("下次请求换 ID")}` : "");
 		if (id === currentProvider) lines.unshift(`› ${line}`);
@@ -107,7 +107,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	});
 
 	pi.registerCommand("model-manager-session-rotation", {
-		description: t("查看当前会话各接入的成功请求次数"),
+		description: t("查看当前会话各接入的已发请求次数"),
 		handler: async (_args, ctx) => {
 			if (!ctx.hasUI) return;
 			try {

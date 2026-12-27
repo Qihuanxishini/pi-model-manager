@@ -37,7 +37,7 @@ Saving keeps the current field open. If persistence succeeds but registry or run
 - Choose Anthropic Adaptive Thinking or Legacy Thinking.
 - All protocols expose `minimal / low / medium / high / xhigh / max` and send the user's selected level by the same name (adjusting case when the protocol requires it). Availability is not restricted by model ID or existing `thinkingLevelMap`; the upstream service decides what it supports.
 - Select Standard, Fast (`priority`), or Ultrafast (`ultrafast`) service tiers per OpenAI Responses model.
-- Rotate the outgoing session ID per OpenAI Responses provider after a fixed or random number of successful requests.
+- Rotate the outgoing session ID per OpenAI Responses provider after a fixed or random number of dispatched requests.
 - Route each provider directly or through its own HTTP(S) proxy.
 - Use recommended, disabled, Claude Code, Codex, Antigravity CLI, or custom client-header profiles.
 - Reference API keys as literals, `$ENV_VAR` / `${ENV_VAR}`, or Pi `!command` values.
@@ -134,14 +134,14 @@ Proxy egress uses native Node agents. Requests with the same provider, proxy URL
 
 In `/model-manager` → Edit provider → Transport & compatibility, use `← / →` to select Fixed count (default 100) or Random range (default 80–100). Press `Enter` to edit and `Ctrl+S` to save. This setting is off by default and only applies to `openai-responses`. Counts must be integers from 1 to 999999. A random target is drawn once on the first request of each round, inclusive of both endpoints.
 
-- The first round uses the original Pi ID. With a target of 100, the 100th success still uses that ID. The next request uses a new one. Only the outgoing request changes, not your local session or context.
-- Only completed model calls count. Errors, cancellations, broken streams, and truncated output do not count. A successful retry or state recovery counts once. A successful tool-call response and a successful follow-up after tool execution count separately.
+- The first round uses the original Pi ID. With a target of 100, the first 100 requests sent still use that ID. The next request uses a new one. Only the outgoing request changes, not your local session or context.
+- Counts actual HTTP requests sent upstream. Failed responses, requests already sent before cancellation, truncated output, and internal retries within a single model call each add 1. Calls that fail locally before sending do not count. If internal retries exceed the target mid-call, the new ID takes effect on the next request after the current call finishes.
 - Counters are independent per local session and provider, shared by that provider's Responses models. They survive restarts and `/reload`. Changing the interval or mode starts a fresh counter with a new ID on the next request. Turning rotation off restores the original ID; turning it back on starts at the first round.
 - Default session headers and `prompt_cache_key` (when sent) follow the outgoing ID. Explicit headers and hook overrides or deletions still take precedence. Rotation can reduce cache hits or invalidate previous server-side state. State recovery is a separate setting.
 
 | Command | Action |
 | --- | --- |
-| `/model-manager-session-rotation` | Show successes, target, and total for each enabled provider in this session. `›` marks the current provider. A range is shown until the first random draw. |
+| `/model-manager-session-rotation` | Show dispatched requests, target, and total for each enabled provider in this session. `›` marks the current provider. A range is shown until the first random draw. |
 | `/model-manager-session-rotation-clean` | Confirm removal of rotation records inactive for 30 days in other sessions. |
 | `/model-manager-session-rotation-clean all` | Confirm removal of rotation records for all sessions, including this one. |
 

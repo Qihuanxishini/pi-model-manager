@@ -37,7 +37,7 @@
 - 支持 Anthropic Adaptive Thinking 与 Legacy Thinking。
 - 所有协议统一开放 `minimal / low / medium / high / xhigh / max`，按用户选择的同名档位发送（协议需要时调整大小写）；不按模型 ID 或已有 `thinkingLevelMap` 限制，是否支持由上游判断。
 - 为 OpenAI Responses 模型选择标准、Fast（`priority`）或 Ultrafast（`ultrafast`）速度档位。
-- 为 OpenAI Responses 接入按成功请求次数轮换对外会话 ID，支持固定次数或随机区间。
+- 为 OpenAI Responses 接入按实际发出的请求次数轮换对外会话 ID，支持固定次数或随机区间。
 - 为每个接入单独配置直连或 HTTP(S) 代理。
 - 提供自动推荐、禁用、Claude Code、Codex、Antigravity CLI 和自定义请求头模式。
 - API key 支持字面值、`$ENV_VAR` / `${ENV_VAR}` 和 Pi 的 `!command` 引用。
@@ -136,14 +136,14 @@ Anthropic 标准端点在写入 `models.json` 时转换为 Pi 原生 SDK 所需�
 
 在 `/model-manager` → 编辑接入 → 传输与兼容中设置，限 `openai-responses`，默认关闭。按 `← / →` 选择固定次数（默认 100）或随机次数（默认 80～100），按 `Enter` 编辑，`Ctrl+S` 保存。可填 1～999999 的整数。随机区间包含两端，每轮首次请求时只抽一次目标。
 
-- 首轮沿用 Pi 原 ID。以固定 100 次为例，第 100 次成功仍用原 ID，下一次请求才换新 ID。只换发送副本，不改本地会话或上下文。
-- 只计完整成功的模型调用。失败、取消、断流、输出被截断都不计；重试或跨资源恢复后成功只计 1 次。成功返回工具调用、执行工具后再次成功请求模型，各计 1 次。
+- 首轮沿用 Pi 原 ID。以固定 100 次为例，前 100 次发出的请求仍用原 ID，下一次请求才换新 ID。只换发送副本，不改本地会话或上下文。
+- 按实际向上游发出的 HTTP 请求计数。失败响应、取消前已发出的请求、输出截断以及单次调用内部的重试都会各计 1 次；尚未发出请求就在本地失败的调用不计。若单次调用内部的重试超过目标，换 ID 在本次调用结束后的下一次请求生效。
 - 每个本地会话按接入独立计数，同一接入的 Responses 模型共享进度。重启或 `/reload` 后接续。修改次数或模式后，下次请求换新 ID 并重新计数；关闭后恢复原 ID，再开启从首轮开始。
 - 默认会话头和 `prompt_cache_key`（若发送）随 ID 变化，显式请求头和其他插件的覆盖或删除仍优先。轮换可能降低缓存命中率，或让依赖服务端状态的接入无法识别旧记录。跨资源自动恢复保持独立。
 
 | 命令 | 作用 |
 | --- | --- |
-| `/model-manager-session-rotation` | 查看当前会话各已开启接入的本轮成功次数、目标和累计次数。`›` 标记当前接入，随机目标未抽取时显示范围。 |
+| `/model-manager-session-rotation` | 查看当前会话各已开启接入的本轮已发请求数、目标和累计请求数。`›` 标记当前接入，随机目标未抽取时显示范围。 |
 | `/model-manager-session-rotation-clean` | 确认后清理其他会话中 30 天未更新的轮换记录。 |
 | `/model-manager-session-rotation-clean all` | 确认后清理所有会话的轮换记录，包括当前会话。 |
 
