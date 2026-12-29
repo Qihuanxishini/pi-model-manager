@@ -4,7 +4,7 @@
 // Pi runtime provider 注册同步、enabledModels 同步和模型救援；TUI 只负责收集用户意图。
 
 import { randomUUID } from "node:crypto";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { formatUnknownError, getModelFullId } from "./common.ts";
 import { isBuiltinProviderId } from "./builtin-model-catalog.ts";
 import { t } from "./i18n.ts";
@@ -55,7 +55,7 @@ function formatEnableNote(mode: "all-enabled" | "updated" | "unchanged", scope?:
 }
 
 async function synchronizeModelAvailability(
-	ctx: ExtensionContext,
+	ctx: ExtensionCommandContext,
 	result: ConfigurationChangeResult,
 	providerId: string,
 	modelId: string,
@@ -92,7 +92,7 @@ async function finishConfigurationChange(
 
 export async function saveProviderConfiguration(
 	pi: ExtensionAPI,
-	ctx: ExtensionContext,
+	ctx: ExtensionCommandContext,
 	draft: ProviderDraft,
 	oldProviderId: string | undefined,
 	baseline: StateDocument,
@@ -148,7 +148,7 @@ export async function saveProviderConfiguration(
 
 export async function saveModelConfiguration(
 	pi: ExtensionAPI,
-	ctx: ExtensionContext,
+	ctx: ExtensionCommandContext,
 	draft: ModelDraft,
 	replacedModelId: string | undefined,
 	baseline: StateDocument,
@@ -186,7 +186,7 @@ export async function saveModelConfiguration(
 
 export async function deleteProviderConfiguration(
 	pi: ExtensionAPI,
-	ctx: ExtensionContext,
+	ctx: ExtensionCommandContext,
 	providerId: string,
 	confirmed: ConfigurationSnapshot,
 ): Promise<ConfigurationChangeResult> {
@@ -208,7 +208,7 @@ export async function deleteProviderConfiguration(
 
 export async function deleteModelConfiguration(
 	pi: ExtensionAPI,
-	ctx: ExtensionContext,
+	ctx: ExtensionCommandContext,
 	providerId: string,
 	modelId: string,
 	confirmed: ConfigurationSnapshot,

@@ -4,8 +4,7 @@
 // session_start 核对配置与注册状态，session_shutdown 幂等关闭代理服务。
 // 启动期通知用 session_start 事件 + ctx.ui.notify（factory 期没有 ctx）。
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { registerDesktopApi } from "./desktop.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { formatUnknownError } from "./common.ts";
 import { DEFAULT_UI_LANGUAGE, setUiLanguage, t } from "./i18n.ts";
 import { readUiLanguage } from "./ui-language-settings.ts";
@@ -65,10 +64,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	}
 
 	const requestPipeline = createRequestPipeline();
-	let desktopContext: ExtensionContext | undefined;
-	registerDesktopApi(pi, () => desktopContext);
 	pi.on("session_start", async (event, ctx) => {
-		desktopContext = undefined;
 		resetClaudeCodeMetadataSession();
 		requestPipeline.beginActivity();
 		const errors = event.reason === "startup" ? startupErrors.splice(0) : [];
@@ -85,7 +81,6 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 			configurationBlocked = true;
 			errors.push(t("读取/注册模型配置失败：{error}", { error: formatUnknownError(error) }));
 		}
-		if (!configurationBlocked) desktopContext = ctx;
 		for (const error of new Set(errors)) {
 			ctx.ui.notify(`[pi-model-manager] ${error}`, "error");
 		}
@@ -98,7 +93,6 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	pi.on("turn_end", (event, ctx) => requestPipeline.observeResult(event, ctx));
 	pi.on("agent_settled", (event, ctx) => requestPipeline.finishActivity(event.aborted, ctx));
 	pi.on("session_shutdown", async () => {
-		desktopContext = undefined;
 		await closeLocalProxyServer();
 	});
 	const rotationCommand = "model-manager-session-rotation";

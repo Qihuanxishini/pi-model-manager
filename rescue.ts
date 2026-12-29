@@ -12,7 +12,7 @@
 //   - 都不行则返回 warning，由界面统一显示
 // 调用方负责先同步 registry/runtime，避免救援阶段再次触发全目录刷新。
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { t } from "./i18n.ts";
 
 interface AffectedRef {
@@ -31,7 +31,7 @@ export interface RescueNotice {
 }
 
 export async function withModelRescue(
-	ctx: ExtensionContext,
+	ctx: ExtensionCommandContext,
 	pi: ExtensionAPI,
 	affected: AffectedRef,
 	options: RescueOptions,

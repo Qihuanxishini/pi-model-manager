@@ -15,7 +15,6 @@
     "NOTICE",
     "README.en.md",
     "index.ts",
-    "desktop.ts",
     "i18n.ts",
     "ui-language-settings.ts",
     "state-store.ts",
