@@ -9,7 +9,7 @@ import {
 	getAgentDir,
 	ModelRegistry,
 	ModelRuntime,
-	type ExtensionCommandContext,
+	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import settingsFileLock from "proper-lockfile";
 import { join } from "node:path";
@@ -428,7 +428,7 @@ async function verifyRegistryModel(
 
 // 当前 registry 已在持久化边界 reload；独立 runtime 校验保证下次启动仍可从原生 models.json 解析。
 export async function verifyNativeModelAvailable(
-	ctx: ExtensionCommandContext,
+	ctx: ExtensionContext,
 	providerId: string,
 	modelId: string,
 ): Promise<NativeModelVerification> {
