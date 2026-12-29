@@ -233,13 +233,16 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 			warned = true;
 			return;
 		}
-		if (!await canTransferSubagents(pi)) {
+		// [喵喵喵]: ctx.model 会随用户切换而变化，不能把本轮已达标的进度交给检查期间切入的模型。
+		const selection = { provider: event.message.provider, model: event.message.model, thinking: pi.getThinkingLevel() };
+		const canTransfer = await canTransferSubagents(pi);
+		if (busy(ctx) || !matches(ctx, selection)) return;
+		if (!canTransfer) {
 			if (!warned) ctx.ui.notify(t("自动交接已暂缓：子代理状态未知或仍有不可迁移的任务。"), "warning");
 			warned = true;
 			return;
 		}
-		if (busy(ctx)) return;
-		offered = { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel() };
+		offered = selection;
 		pi.setActiveTools([...pi.getActiveTools(), tool]);
 		panel = new HandoffPanel(ctx, turn.progress ?? "");
 	});

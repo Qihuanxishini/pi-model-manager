@@ -19,7 +19,7 @@ function response(index: number, name?: string, args: object = {}) {
 	return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 }
 
-test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，成功后只携摘要并恢复模型和档位", { skip: !real, timeout: 30_000 }, async () => {
+test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，成功后只携摘要并恢复模型和档位", { skip: !real, timeout: 30_000 }, async (t) => {
 	const root = resolve(".tmp/handoff-wire");
 	await mkdir(root, { recursive: true });
 	const agentDir = await mkdtemp(join(root, "agent-"));
@@ -34,12 +34,14 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 		const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
 		const { createAgentSessionRuntime, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } = await import("@earendil-works/pi-coding-agent");
 		await mkdir(STATE_DIR, { recursive: true });
-		await writeFile(MODELS_JSON_PATH, JSON.stringify({ providers: { gateway: {
+		const gateway = {
 			api: "openai-responses", baseUrl: "https://handoff.invalid/v1", apiKey: randomUUID(), piModelManager: { managed: true },
 			models: ["gpt-5.2", "gpt-5.1"].map((id) => ({ id, reasoning: true, contextWindow: 128000, maxTokens: 16000, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
-		} } }));
-		await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: ["gateway"], providers: {
+		};
+		await writeFile(MODELS_JSON_PATH, JSON.stringify({ providers: { gateway, alternate: gateway } }));
+		await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: ["gateway", "alternate"], providers: {
 			gateway: { sessionRotation: { mode: "random", min: 1, max: 1 }, clientHeaderProfile: "codex-cli" },
+			alternate: { sessionRotation: { mode: "fixed", interval: 3 }, clientHeaderProfile: "codex-cli" },
 		}, models: {}, requestHeaderProfiles: {} }));
 		const requests: any[] = [];
 		const errors: string[] = [];
@@ -47,6 +49,7 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 		let cancel = true;
 		let draft = "";
 		let fleet = "Async runs:";
+		let switchDuringCheck = false;
 		let executions = 0;
 		const summary = { goal: "fixture goal", constraints: "read only", completed: "inspected", remaining: "verify", subagents: "none", next: "check result" };
 		globalThis.fetch = async (input, init) => {
@@ -54,7 +57,7 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 			assert.equal(new URL(request.url).hostname, "handoff.invalid");
 			const body = await request.json();
 			const index = requests.push({ ...body, session: request.headers.get("session-id") });
-			if ([2, 4, 7, 9, 11].includes(index)) return response(index, "probe");
+			if ([2, 4, 7, 9, 11, 14].includes(index)) return response(index, "probe");
 			if (index === 3 || index === 12) {
 				await host.session.prompt("first edit", { streamingBehavior: "steer" });
 				await host.session.prompt("second edit", { streamingBehavior: "followUp" });
@@ -75,7 +78,11 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 					pi.registerTool({ name: "subagent_status", label: "status", description: "fixture", parameters: { type: "object", properties: {} },
 						async execute() { throw new Error("Use the status RPC"); },
 					});
-					pi.events.on("subagents:rpc:v1:request", (request: any) => {
+					pi.events.on("subagents:rpc:v1:request", async (request: any) => {
+						if (switchDuringCheck) {
+							switchDuringCheck = false;
+							await pi.setModel(modelRuntime.getModel("alternate", "gpt-5.2")!);
+						}
 						const kind = fleet === "workflow" ? "workflow" : "subagent";
 						const detached = fleet === "Detached foreground runs:";
 						const text = `Status target: active runs\nSpawn budget: unlimited\nActive async capacity: 0/unlimited used\nSubagent fleet: 1 tracked\n\n${detached ? fleet : "Async runs:"}\n- job | running | ${kind}`;
@@ -154,6 +161,20 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 		assert.equal(requests[12].input.length, 2);
 		assert.doesNotMatch(JSON.stringify(requests[12].input), /unsent|old-tool-output|third task/);
 		assert.deepEqual(errors, []);
+
+		await t.test("检查子代理期间切换到另一接入的同名模型，下一轮按普通请求独立计数", async () => {
+			const sessionId = host.session.sessionId;
+			switchDuringCheck = true;
+			await host.session.prompt("switch provider during handoff check");
+			assert.deepEqual(errors, []);
+			assert.equal(host.session.sessionId, sessionId);
+			assert.equal(host.session.model.provider, "alternate");
+			assert.equal(requests.length, 15);
+			const next = requests.at(-1);
+			assert.equal(next.tools.some((entry: any) => entry.name === "session_handoff"), false);
+			assert.doesNotMatch(JSON.stringify(next.input), /Automatic session handoff is due/);
+			assert.deepEqual(Object.fromEntries(readRotationProgress(sessionId).map((row) => [row.provider, row.used])), { gateway: 2, alternate: 1 });
+		});
 	} finally {
 		await host?.dispose();
 		globalThis.fetch = fetch;
