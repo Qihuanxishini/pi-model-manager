@@ -89,6 +89,7 @@ const ENGLISH_MESSAGES = {
 	"还没有接入开启自动会话交接。": "No providers have auto handoff enabled.",
 	"自动交接已暂缓：子代理状态未知或仍有不可迁移的任务。": "Handoff deferred: subagent status is unknown or some work cannot move yet.",
 	"自动交接已取消，保留原会话。": "Auto handoff cancelled. Kept the original session.",
+	"自动交接进行中，已保留暂存消息；先按 Esc 取消交接。": "Auto handoff is in progress; buffered messages are kept. Press Esc to cancel handoff first.",
 	"自动交接未能续接，请用 /resume 查看原会话的交接记录。": "Auto handoff could not continue. Use /resume to see the original handoff record.",
 	"自动交接未启用：当前会话无法保存或交接工具不可用。": "Auto handoff unavailable: the session is not saved or the handoff tool is disabled.",
 	"已新建会话，正在续接未完成任务。": "New session created. Continuing unfinished work.",

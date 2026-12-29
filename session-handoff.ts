@@ -88,6 +88,27 @@ async function stillDue(ctx: ExtensionContext): Promise<boolean> {
 		&& row.scope === (rule.scope ?? "") && row.rule === rotationKey(rule) && row.used >= row.target);
 }
 
+export type BashObservation = { from: number; count: number; leaf: string | null };
+
+type BashHistoryEntry = { type: string; message?: { role?: string } };
+
+export function advanceBashObservation(
+	bash: BashObservation | undefined,
+	entries: readonly BashHistoryEntry[],
+	leaf: string | null,
+): BashObservation | undefined {
+	if (!bash || leaf === bash.leaf) return bash;
+	bash.leaf = leaf;
+	for (; bash.from < entries.length; bash.from++) {
+		const entry = entries[bash.from];
+		if (entry.type === "message" && entry.message?.role === "bashExecution") {
+			bash.count--;
+			if (bash.count <= 0) return undefined;
+		}
+	}
+	return bash;
+}
+
 export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string) {
 	if (process.env.PI_SUBAGENT_CHILD === "1") return;
 	// [喵喵喵]: 只有命令上下文能 newSession。复用进度命令，以实例内随机参数区分自动交接和手动查询。
@@ -100,7 +121,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 	let panel: HandoffPanel | undefined;
 	let replacing = false;
 	let shutdown = false;
-	let bash: { from: number; count: number; leaf: string | null; timedOut?: boolean } | undefined;
+	let bash: BashObservation | undefined;
 	registerSummaryRenderer(pi);
 
 	// [喵喵喵]: user_bash 没有结束事件。只观察 Pi 追加的记录，不能返回 operations 抢走其他扩展的执行器。
@@ -110,19 +131,13 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		bash.count++;
 	});
 	function waitingForBash(ctx: ExtensionContext) {
-		if (!bash) return false;
-		const leaf = ctx.sessionManager.getLeafId();
-		if (leaf === bash.leaf) return true;
-		bash.leaf = leaf;
-		const entries = ctx.sessionManager.getEntries();
-		for (; bash.from < entries.length; bash.from++) {
-			const entry = entries[bash.from];
-			if (entry.type === "message" && entry.message.role === "bashExecution" && --bash.count === 0) {
-				bash = undefined;
-				return false;
-			}
-		}
-		return true;
+		bash = advanceBashObservation(bash, ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId());
+		return !!bash;
+	}
+
+	function blockSessionChange(ctx: ExtensionContext) {
+		ctx.ui.notify(t("自动交接进行中，已保留暂存消息；先按 Esc 取消交接。"), "warning");
+		return { cancel: true };
 	}
 
 	pi.on("input", (event, ctx) => {
@@ -136,8 +151,11 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		if (event.kind === "select" && event.title?.startsWith("pi-subagents: switch sessions?")) panel?.subagentPrompt(true);
 	});
 	pi.on("ui_prompt_end", () => panel?.subagentPrompt(false));
-	pi.on("session_before_switch", (event) => {
-		if (panel && (!replacing || event.reason !== "new" || panel.cancelled)) return { cancel: true };
+	pi.on("session_before_switch", (event, ctx) => {
+		if (panel && (!replacing || event.reason !== "new" || panel.cancelled)) return blockSessionChange(ctx);
+	});
+	pi.on("session_before_fork", (_event, ctx) => {
+		if (panel) return blockSessionChange(ctx);
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
 		shutdown = true;
@@ -227,7 +245,6 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		if (panel || !turn?.due || event.outcome !== "completed" || !event.toolResults.length || busy(ctx)
 			|| event.message.role !== "assistant" || event.message.stopReason === "length" || !ctx.model
 			|| event.message.provider !== ctx.model.provider || event.message.model !== ctx.model.id) return;
-		if (bash?.timedOut && waitingForBash(ctx)) return;
 		if (!ctx.sessionManager.getSessionFile() || !pi.getAllTools().some(({ name }) => name === tool)) {
 			if (!warned) ctx.ui.notify(t("自动交接未启用：当前会话无法保存或交接工具不可用。"), "warning");
 			warned = true;
@@ -277,7 +294,8 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 					const deadline = Date.now() + 120_000;
 					while (!interrupted() && waitingForBash(ctx)) {
 						if (Date.now() >= deadline) {
-							if (bash) bash.timedOut = true;
+							// [喵喵喵]: user_bash 没有完成事件，失败钩子也不会追加 bashExecution。超时后丢弃本次观察状态，避免永久阻塞后续交接。
+							bash = undefined;
 							ctx.ui.notify(t("未能确认手动命令结束，本次不切换会话。"), "warning");
 							return;
 						}

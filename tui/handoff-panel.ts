@@ -17,6 +17,7 @@ const previewFields = [
 ] as const;
 const PREVIEW_BODY_LINES = 10;
 const MESSAGE_BODY_LINES = 18;
+const expandedMessageState = new WeakMap<object, { expanded: boolean; hostExpanded: boolean }>();
 
 type ToolRenderContext = {
 	lastComponent?: Component;
@@ -153,15 +154,17 @@ class HandoffSummaryMessage implements Component {
 	private readonly body: native.Text;
 	private readonly theme: Theme;
 	private readonly outputPad: number;
+	private readonly onExpandedChange?: (expanded: boolean) => void;
 	private expanded: boolean;
 	private scrollTop = Number.MAX_SAFE_INTEGER;
 	private followingEnd = true;
 
-	constructor(content: unknown, expanded: boolean, outputPad: number, theme: Theme) {
+	constructor(content: unknown, expanded: boolean, outputPad: number, theme: Theme, onExpandedChange?: (expanded: boolean) => void) {
 		this.body = new native.Text(summaryFromMessage(content), 0, 0);
 		this.expanded = expanded;
 		this.outputPad = outputPad;
 		this.theme = theme;
+		this.onExpandedChange = onExpandedChange;
 	}
 
 	invalidate(): void {
@@ -201,6 +204,7 @@ class HandoffSummaryMessage implements Component {
 		}
 		if (event.type !== "click" || event.button !== "left") return undefined;
 		this.expanded = !this.expanded;
+		this.onExpandedChange?.(this.expanded);
 		this.followingEnd = true;
 		this.scrollTop = Number.MAX_SAFE_INTEGER;
 		return { handled: true };
@@ -216,8 +220,15 @@ export function handoffCall(args: unknown, theme: Theme, context: ToolRenderCont
 }
 
 export function registerSummaryRenderer(pi: ExtensionAPI): void {
-	pi.registerMessageRenderer(summaryType, (message, options, theme) =>
-		new HandoffSummaryMessage(message.content, options.expanded, options.outputPad, theme));
+	pi.registerMessageRenderer(summaryType, (message, options, theme) => {
+		const key = message as object;
+		const state = expandedMessageState.get(key);
+		// [喵喵喵]: 识别宿主 setExpanded 的外部变更；同值重建则保留点击状态。
+		const expanded = state && state.hostExpanded !== options.expanded ? options.expanded : state?.expanded ?? options.expanded;
+		expandedMessageState.set(key, { expanded, hostExpanded: options.expanded });
+		return new HandoffSummaryMessage(message.content, expanded, options.outputPad, theme,
+			(next) => expandedMessageState.set(key, { expanded: next, hostExpanded: options.expanded }));
+	});
 }
 
 export function handoffResult(error?: string) {
