@@ -195,7 +195,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		if (prompt) draft = { ...offered, sessionId: ctx.sessionManager.getSessionId(), callId: call.id, prompt };
 	});
 	pi.registerTool({
-		name: tool, label: t("自动会话交接"), defaultActive: false, exposure: "model-only",
+		name: tool, label: t("自动会话交接"), defaultActive: false, exposure: "model-only", renderShell: "self",
 		renderCall: handoffCall,
 		renderResult(result, _options, _theme, context) {
 			if (!context.isError) return handoffResult();
