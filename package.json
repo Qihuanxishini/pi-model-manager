@@ -23,6 +23,7 @@
     "state-document.ts",
     "session-rotation-settings.ts",
     "session-rotation-store.ts",
+    "session-handoff.ts",
     "openai-responses-recovery.ts",
     "openai-responses-payload.ts",
     "openai-service-tier.ts",

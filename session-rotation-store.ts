@@ -3,7 +3,6 @@ import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import * as ai from "@earendil-works/pi-ai";
 import { formatUnknownError } from "./common.ts";
 import { t } from "./i18n.ts";
 import { rotationKey } from "./session-rotation-settings.ts";
@@ -16,7 +15,6 @@ interface Progress {
 	provider: string;
 	scope: string;
 	rule: string;
-	remote: string | null;
 	used: number;
 	target: number;
 	total: number;
@@ -29,7 +27,7 @@ function sessionKey(id: string): string {
 function withDatabase<T>(operation: (db: DatabaseSync) => T): T {
 	// [喵喵喵]: 只有启用轮换的请求才创建数据库；普通启动不加载 SQLite，也不持有常驻连接。
 	const sqlite = process.getBuiltinModule("node:sqlite");
-	if (!sqlite) throw new Error(t("会话 ID 轮换需要 Node.js 内置 SQLite"));
+	if (!sqlite) throw new Error(t("自动会话交接需要 Node.js 内置 SQLite"));
 	if (!existsSync(databasePath)) {
 		mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 		closeSync(openSync(databasePath, "a", 0o600));
@@ -66,43 +64,64 @@ function releaseExitedProcesses(db: DatabaseSync): void {
 	}
 }
 
-export interface RotationAttempt {
+export interface RotationTurn {
 	sessionId: string;
+	due: boolean;
+	progress?: string;
+}
+
+// [喵喵喵]: 只认 Pi 主循环本轮的信号和会话；缓存预热、摘要和子代理即使复用接入也不领用本轮计数。
+const turns = new WeakMap<AbortSignal, RotationTurn>();
+
+export function trackRotationTurn(signal: AbortSignal, sessionId: string): RotationTurn {
+	const turn = { sessionId, due: false };
+	turns.set(signal, turn);
+	return turn;
+}
+
+export function takeRotationTurn(signal: AbortSignal | undefined, sessionId: string): RotationTurn | undefined {
+	if (!signal) return;
+	const turn = turns.get(signal);
+	if (turn?.sessionId !== sessionId) return;
+	turns.delete(signal);
+	return turn;
+}
+
+export interface RotationAttempt {
 	recordRequest(): void;
 	finish(): void;
 }
 
-function reserve(db: DatabaseSync, sessionId: string, provider: string, rule: SessionRotation): RotationAttempt | undefined {
-	const session = sessionKey(sessionId);
+function reserve(db: DatabaseSync, turn: RotationTurn, provider: string, rule: SessionRotation): RotationAttempt | undefined {
+	const session = sessionKey(turn.sessionId);
 	const policy = rotationKey(rule);
 	const scope = rule.scope ?? "";
 	db.exec("BEGIN IMMEDIATE");
 	releaseExitedProcesses(db);
 	const current = db.prepare("SELECT * FROM progress WHERE session = ? AND provider = ?").get(session, provider) as unknown as Progress | undefined;
 	const pending = Number(db.prepare("SELECT count(*) AS n FROM pending WHERE session = ? AND provider = ?").get(session, provider)!.n);
-	const first = !current || current.scope !== scope;
-	const changed = first || current.rule !== policy;
-	// [喵喵喵]: 在途请求按一次待发出调用预留名额，避免两个窗口抢占最后名额或在旧请求收尾前提前轮换。
-	if (pending && (changed || current.used + pending >= current.target)) return undefined;
-	let remote = current?.remote;
-	if (changed || current.used >= current.target) {
-		remote = first ? null : ai.uuidv7();
+	const changed = !current || current.scope !== scope || current.rule !== policy;
+	// [喵喵喵]: 仅切换计数规则需要等旧请求结束；超过阈值也不能在同一会话内换号。
+	if (pending && changed) return undefined;
+	if (changed) {
 		const target = rule.mode === "fixed" ? rule.interval : randomInt(rule.min, rule.max + 1);
-		db.prepare(`INSERT OR REPLACE INTO progress (session, provider, scope, rule, remote, used, target, total, updated)
-			VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`).run(session, provider, scope, policy, remote, target, changed ? 0 : current.total, Date.now());
+		db.prepare(`INSERT OR REPLACE INTO progress (session, provider, scope, rule, used, target, total, updated)
+			VALUES (?, ?, ?, ?, 0, ?, 0, ?)`).run(session, provider, scope, policy, target, Date.now());
 	}
 	const token = randomUUID();
 	db.prepare("INSERT INTO pending VALUES (?, ?, ?, ?)").run(session, provider, token, process.pid);
 	db.exec("COMMIT");
 	let closed = false;
 	return {
-		sessionId: remote ?? sessionId,
 		recordRequest() {
 			// [喵喵喵]: 占位存续期间本行不会被轮换或清理，实际发出一次 HTTP 请求就加一次消耗。
 			if (closed) return;
 			withDatabase((db) => {
-				db.prepare("UPDATE progress SET used = used + 1, total = total + 1, updated = ? WHERE session = ? AND provider = ?")
-					.run(Date.now(), session, provider);
+				const row = db.prepare(`UPDATE progress SET used = used + 1, total = total + 1, updated = ?
+					WHERE session = ? AND provider = ? RETURNING used, target`).get(Date.now(), session, provider);
+				if (!row) return;
+				turn.due = Number(row.used) >= Number(row.target);
+				if (turn.due) turn.progress = `${row.used}/${row.target}`;
 			});
 		},
 		finish() {
@@ -115,11 +134,11 @@ function reserve(db: DatabaseSync, sessionId: string, provider: string, rule: Se
 	};
 }
 
-export async function beginRotation(sessionId: string, provider: string, rule: SessionRotation, signal?: AbortSignal): Promise<RotationAttempt> {
+export async function beginRotation(turn: RotationTurn, provider: string, rule: SessionRotation, signal?: AbortSignal): Promise<RotationAttempt> {
 	while (true) {
 		signal?.throwIfAborted();
 		try {
-			const attempt = withDatabase((db) => reserve(db, sessionId, provider, rule));
+			const attempt = withDatabase((db) => reserve(db, turn, provider, rule));
 			if (attempt) return attempt;
 		} catch (error) {
 			throw new Error(t("无法读取轮换进度：{error}", { error: formatUnknownError(error) }));

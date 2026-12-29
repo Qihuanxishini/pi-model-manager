@@ -312,7 +312,7 @@ export function getProviderChangeWarnings(
 		&& (current.openAIResponsesAutoRecoveryEnabled ?? false) !== (draft.openAIResponsesAutoRecoveryEnabled ?? false)) {
 		changes.push(t("跨资源自动恢复"));
 	}
-	if (rotationKey(current.sessionRotation) !== rotationKey(rotationFromDraft(draft))) changes.push(t("会话 ID 轮换"));
+	if (rotationKey(current.sessionRotation) !== rotationKey(rotationFromDraft(draft))) changes.push(t("自动会话交接"));
 	if ((current.clientHeaderProfile ?? "recommended") !== draft.clientHeaderProfile
 		|| (current.requestHeaderProfileId ?? "") !== (draft.requestHeaderProfileId ?? ""))
 		changes.push(t("请求头"));

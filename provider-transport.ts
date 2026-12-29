@@ -2,7 +2,7 @@
 
 import { lazyStream, type Provider } from "@earendil-works/pi-ai";
 import { formatUnknownError, isObjectRecord } from "./common.ts";
-import { beginRotation, type RotationAttempt } from "./session-rotation-store.ts";
+import { beginRotation, takeRotationTurn, type RotationAttempt } from "./session-rotation-store.ts";
 import { getClaudeCodeSessionId } from "./claude-code-compat.ts";
 import { applyCodexRequestHeaders } from "./codex-compat.ts";
 import { mergeModelRequestHeaders, resolveClientHeaderProfile } from "./presets/client-headers.ts";
@@ -152,8 +152,8 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 
 	const wrap = (stream: Provider["streamSimple"], simple: boolean): Provider["streamSimple"] => (model, context, options = {}) => {
 		const rule = provider.managed && provider.api === "openai-responses" && model.api === "openai-responses" && provider.sessionRotation;
-		const localId = options.sessionId;
-		if (!rule || !localId) return lazyStream(model, async () => start(stream, simple, model, context, options));
+		const turn = simple && rule && options.sessionId && takeRotationTurn(options.signal, options.sessionId);
+		if (!rule || !turn) return lazyStream(model, async () => start(stream, simple, model, context, options));
 
 		let attempt: RotationAttempt | undefined;
 		const finish = () => {
@@ -168,10 +168,10 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 			}
 		};
 		return lazyStream(model, async () => {
-			// [喵喵喵]: 一次原生调用（含内部重试）共用一个发送副本和会话 ID；每次真正发出 HTTP 请求各计一次消耗。
-			attempt = await beginRotation(localId, native.id, rule, options.signal);
+			// [喵喵喵]: 只记实际发送次数；会话 ID、缓存键和上下文都由 Pi 自身管理。
+			attempt = await beginRotation(turn, native.id, rule, options.signal);
 			options.signal?.throwIfAborted();
-			return start(stream, simple, model, context, { ...options, sessionId: attempt.sessionId }, () => {
+			return start(stream, simple, model, context, options, () => {
 				const current = attempt;
 				if (!current) return;
 				try {

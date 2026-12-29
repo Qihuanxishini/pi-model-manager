@@ -15,6 +15,7 @@ import { registerAllFromState, registerCatalogFromState } from "./provider-regis
 import { createRequestPipeline } from "./request-pipeline.ts";
 import { rotationKey } from "./session-rotation-settings.ts";
 import { cleanRotationProgress, readRotationProgress } from "./session-rotation-store.ts";
+import { registerSessionHandoff } from "./session-handoff.ts";
 import { readState } from "./state-store.ts";
 import { runWorkbench } from "./tui/workbench.ts";
 
@@ -35,11 +36,11 @@ async function rotationSummary(sessionId: string, currentProvider?: string): Pro
 		const target = active?.target ?? (rule.mode === "fixed" ? rule.interval : `${rule.min}–${rule.max}`);
 		const line = t("{provider} · 本轮调用 {used}/{target} · 累计 {total}", {
 			provider: id, used: active?.used ?? 0, target, total: active?.total ?? 0,
-		}) + (active && active.used >= active.target ? ` · ${t("下次请求换 ID")}` : "");
+		}) + (active && active.used >= active.target ? ` · ${t("等待安全交接")}` : "");
 		if (id === currentProvider) lines.unshift(`› ${line}`);
 		else lines.push(line);
 	}
-	return lines.join("\n") || t("还没有接入开启会话 ID 轮换。");
+	return lines.join("\n") || t("还没有接入开启自动会话交接。");
 }
 
 export default async function modelManagerExtension(pi: ExtensionAPI): Promise<void> {
@@ -94,6 +95,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	pi.on("session_shutdown", async () => {
 		await closeLocalProxyServer();
 	});
+	registerSessionHandoff(pi);
 
 	pi.registerCommand("model-manager", {
 		description: t("模型接入与请求配置 / Model and provider settings"),
@@ -128,7 +130,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 				return;
 			}
 			const title = all ? t("清理所有会话的轮换记录，包括当前会话？") : t("清理其他会话中 30 天未更新的轮换记录？");
-			if (!await ctx.ui.confirm(title, t("跳过正在请求的记录。清理后从原 ID 重新计数，不删除聊天或配置。"))) return;
+			if (!await ctx.ui.confirm(title, t("跳过正在请求的记录。清理后重新计数，不删除聊天或配置。"))) return;
 			try {
 				const count = cleanRotationProgress(ctx.sessionManager.getSessionId(), all);
 				ctx.ui.notify(t("已清理 {count} 条轮换记录。", { count }), "info");

@@ -23,7 +23,7 @@ export function validRotationCount(value: unknown): value is number {
 
 export function validateRotation(rule: unknown): string | undefined {
 	if (!isObjectRecord(rule) || (rule.mode !== "fixed" && rule.mode !== "random")
-		|| (rule.scope !== undefined && (typeof rule.scope !== "string" || !rule.scope.trim()))) return t("会话 ID 轮换配置无效");
+		|| (rule.scope !== undefined && (typeof rule.scope !== "string" || !rule.scope.trim()))) return t("自动会话交接配置无效");
 	if (rule.mode === "fixed") return validRotationCount(rule.interval) ? undefined : t("请输入 1～999999 之间的整数");
 	if (!validRotationCount(rule.min) || !validRotationCount(rule.max)) return t("请输入 1～999999 之间的整数");
 	if (rule.min > rule.max) return t("最少请求次数不能大于最多请求次数");

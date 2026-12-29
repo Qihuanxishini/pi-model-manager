@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+const real = process.env.PI_MODEL_MANAGER_REAL_RUNTIME === "1";
+
+function response(index: number, name?: string, args: object = {}) {
+	const item = name
+		? { type: "function_call", id: `fc_${index}`, call_id: `call_${index}`, name, arguments: JSON.stringify(args) }
+		: { type: "message", id: `msg_${index}`, role: "assistant", content: [{ type: "output_text", text: "finished", annotations: [] }] };
+	const events = [
+		{ type: "response.created", response: { id: `resp_${index}`, status: "in_progress", output: [] } },
+		{ type: "response.output_item.added", output_index: 0, item: name ? { ...item, arguments: "" } : { ...item, content: [] } },
+		{ type: "response.output_item.done", output_index: 0, item },
+		{ type: "response.completed", response: { id: `resp_${index}`, status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+	];
+	return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+}
+
+test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，成功后只携摘要并恢复模型和档位", { skip: !real, timeout: 30_000 }, async () => {
+	const root = resolve(".tmp/handoff-wire");
+	await mkdir(root, { recursive: true });
+	const agentDir = await mkdtemp(join(root, "agent-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	const fetch = globalThis.fetch;
+	let host: any;
+	try {
+		const { default: extension } = await import("../index.ts");
+		const { readRotationProgress } = await import("../session-rotation-store.ts");
+		const { STATE_DIR, STATE_PATH } = await import("../state-metadata-store.ts");
+		const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
+		const { createAgentSessionRuntime, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } = await import("@earendil-works/pi-coding-agent");
+		await mkdir(STATE_DIR, { recursive: true });
+		await writeFile(MODELS_JSON_PATH, JSON.stringify({ providers: { gateway: {
+			api: "openai-responses", baseUrl: "https://handoff.invalid/v1", apiKey: randomUUID(), piModelManager: { managed: true },
+			models: ["gpt-5.2", "gpt-5.1"].map((id) => ({ id, reasoning: true, contextWindow: 128000, maxTokens: 16000, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
+		} } }));
+		await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: ["gateway"], providers: {
+			gateway: { sessionRotation: { mode: "random", min: 1, max: 1 }, clientHeaderProfile: "codex-cli" },
+		}, models: {}, requestHeaderProfiles: {} }));
+		const requests: any[] = [];
+		const errors: string[] = [];
+		const notices: string[] = [];
+		let cancel = true;
+		let draft = "";
+		let fleet = "Async runs:";
+		let executions = 0;
+		const summary = { goal: "fixture goal", constraints: "read only", completed: "inspected", remaining: "verify", subagents: "none", next: "check result" };
+		globalThis.fetch = async (input, init) => {
+			const request = new Request(input, init);
+			assert.equal(new URL(request.url).hostname, "handoff.invalid");
+			const body = await request.json();
+			const index = requests.push({ ...body, session: request.headers.get("session-id") });
+			if ([2, 4, 7, 9, 11].includes(index)) return response(index, "probe");
+			if (index === 3 || index === 12) {
+				await host.session.prompt("first edit", { streamingBehavior: "steer" });
+				await host.session.prompt("second edit", { streamingBehavior: "followUp" });
+				draft = "unsent";
+			}
+			if ([3, 5, 12].includes(index)) return response(index, "session_handoff", summary);
+			return response(index);
+		};
+		const manager = SessionManager.create(agentDir, join(agentDir, "sessions"));
+		host = await createAgentSessionRuntime(async (options) => {
+			const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
+			const modelRuntime = await ModelRuntime.create({ credentials: { async read() { return undefined; }, async list() { return []; }, async modify() { return undefined; }, async delete() {} }, modelsPath: MODELS_JSON_PATH, allowModelNetwork: false, refreshOnCreate: false });
+			const resourceLoader = new DefaultResourceLoader({
+				cwd: agentDir, agentDir, settingsManager, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
+				extensionFactories: [extension, (pi) => {
+					pi.on("session_before_switch", () => ({ cancel }));
+					pi.on("tool_call", (event) => { if (event.toolName === "session_handoff") event.input.goal = "restored-local-value"; });
+					pi.registerTool({ name: "subagent_status", label: "status", description: "fixture", parameters: { type: "object", properties: {} },
+						async execute() { throw new Error("Use the status RPC"); },
+					});
+					pi.events.on("subagents:rpc:v1:request", (request: any) => {
+						const kind = fleet === "workflow" ? "workflow" : "subagent";
+						const detached = fleet === "Detached foreground runs:";
+						const text = `Status target: active runs\nSpawn budget: unlimited\nActive async capacity: 0/unlimited used\nSubagent fleet: 1 tracked\n\n${detached ? fleet : "Async runs:"}\n- job | running | ${kind}`;
+						const asyncSnapshot = { version: 1, omitted: { runs: 0, byteLimitExceeded: false }, runs: detached ? [] : [{ kind, state: "running" }] };
+						pi.events.emit(`subagents:rpc:v1:reply:${request.requestId}`, { success: true, data: { text, asyncSnapshot } });
+					});
+					pi.registerTool({ name: "probe", label: "probe", description: "fixture", parameters: { type: "object", properties: {} },
+						async execute() { executions++; return { content: [{ type: "text", text: "old-tool-output" }], details: {} }; },
+					});
+				}],
+			});
+			await resourceLoader.reload();
+			assert.deepEqual(resourceLoader.getExtensions().errors, []);
+			const services = { cwd: agentDir, agentDir, modelRuntime, resourceLoader, settingsManager, diagnostics: [] };
+			const fresh = options.sessionStartEvent?.reason === "new";
+			const result = await createAgentSession({ ...options, ...services, model: modelRuntime.getModel("gateway", fresh ? "gpt-5.1" : "gpt-5.2"), thinkingLevel: fresh ? "low" : "high" });
+			return { ...result, services, diagnostics: [] };
+		}, { cwd: agentDir, agentDir, sessionManager: manager });
+		const bind = (session: any) => session.bindExtensions({
+			mode: "tui", uiContext: {
+				notify: (text: string) => notices.push(text), getEditorText: () => draft, setEditorText: (text: string) => { draft = text; },
+				setStatus() {}, setWidget() {},
+			},
+			onError: (error: any) => errors.push(error.error), commandContextActions: { newSession: (options: any) => host.newSession(options) },
+		});
+		host.setRebindSession(bind);
+		await bind(host.session);
+		await host.session.prompt("old-user-text");
+		assert.equal(requests.length, 1, "普通最终回复达到阈值也不追加请求");
+		await host.session.prompt("first task");
+		assert.deepEqual(errors, []);
+		assert.equal(requests.length, 3);
+		assert.equal(host.session.sessionId, manager.getSessionId());
+		assert.ok(notices.some((notice) => /已取消/.test(notice)), JSON.stringify(notices));
+		assert.equal(draft, "first edit\n\nsecond edit\n\nunsent", "否决切换后恢复暂存文本，保留未提交的草稿");
+		draft = "";
+		cancel = false;
+		await host.session.prompt("second task");
+		assert.deepEqual(errors, []);
+		assert.equal(requests.length, 6, JSON.stringify(notices));
+		assert.equal(executions, 2);
+		for (const [i, request] of requests.entries()) {
+			const due = [2, 4].includes(i);
+			assert.equal(request.tools.some((entry: any) => entry.name === "session_handoff"), due);
+			assert.equal(JSON.stringify(request.input).includes("Automatic session handoff is due"), due);
+			assert.equal(request.session, request.prompt_cache_key);
+			assert.equal(request.session, i === 5 ? host.session.sessionId : manager.getSessionId());
+		}
+		assert.notEqual(host.session.sessionId, manager.getSessionId());
+		assert.equal(host.session.sessionManager.getHeader().parentSession, manager.getSessionFile());
+		assert.ok(SessionManager.open(manager.getSessionFile()!).getBranch().some((item) => item.type === "message" && item.message.role === "user"));
+		const last = requests.at(-1);
+		assert.equal(last.model, "gpt-5.2");
+		assert.equal(last.reasoning.effort, "high");
+		assert.deepEqual(last.input.map((item: any) => item.role), ["user"]);
+		assert.match(JSON.stringify(last.input), /fixture goal/);
+		assert.doesNotMatch(JSON.stringify(last.input), /old-user-text|old-tool-output|restored-local-value|call_5/);
+		assert.equal(readRotationProgress(manager.getSessionId())[0]?.used, 3);
+		assert.equal(readRotationProgress(host.session.sessionId)[0]?.used, 1);
+		for (fleet of ["Detached foreground runs:", "workflow"]) {
+			const previousNotices = notices.length;
+			await host.session.prompt("keep working");
+			assert.ok(notices.slice(previousNotices).some((text) => text.includes("自动交接已暂缓")), fleet);
+			assert.equal(requests.at(-1).tools.some((entry: any) => entry.name === "session_handoff"), false);
+			assert.equal(host.session.sessionId, last.session);
+		}
+		assert.equal(requests.length, 10);
+		fleet = "Async runs:";
+		await host.session.prompt("third task");
+		assert.equal(requests.length, 13);
+		assert.notEqual(host.session.sessionId, last.session);
+		assert.equal(draft, "unsent");
+		const [summaryInput, edits] = requests[12].input;
+		assert.match(JSON.stringify(summaryInput), /fixture goal/);
+		assert.equal(edits.content[0].text, "first edit\n\nsecond edit");
+		assert.equal(requests[12].input.length, 2);
+		assert.doesNotMatch(JSON.stringify(requests[12].input), /unsent|old-tool-output|third task/);
+		assert.deepEqual(errors, []);
+	} finally {
+		await host?.dispose();
+		globalThis.fetch = fetch;
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		await rm(agentDir, { recursive: true });
+	}
+});
+
+test("接管选择框：普通中英文交给编辑器，有文字的回车不选择 Stay here，空回车和 Esc 仍交给原选择框", { skip: !real }, async () => {
+	const { HandoffPanel } = await import("../tui/handoff-panel.ts");
+	const { Editor } = await import("@earendil-works/pi-tui");
+	let input: ((data: string) => { consume?: boolean } | undefined) | undefined;
+	let focus: unknown;
+	const tui = {
+		getFocusedComponent: () => focus, hasOverlay: () => false, requestRender() {},
+		addInputListener(handler: typeof input) { input = handler; return () => { input = undefined; }; },
+	};
+	const editor = new Editor(tui as any, { borderColor: (s: string) => s } as any);
+	focus = editor;
+	const panel = new HandoffPanel({ mode: "tui", ui: { setWidget(_key: string, create: any) { create(tui); } } } as any, "80/80");
+	panel.boundary("switch", true);
+	focus = {};
+	panel.subagentPrompt(true);
+	for (const ch of "补充A") assert.equal(input!(ch)?.consume, true);
+	assert.equal(input!("\r")?.consume, true);
+	assert.deepEqual(panel.messages, ["补充A"]);
+	assert.equal(editor.getText(), "");
+	assert.equal(input!("\r"), undefined);
+	assert.equal(input!("\x1b"), undefined);
+	assert.equal(panel.cancelled, true);
+	panel.close();
+	assert.equal(input, undefined);
+});

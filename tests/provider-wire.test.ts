@@ -340,8 +340,8 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 	}
 });
 
-test("真实 Pi：Responses 按实际发出请求计数，未完成、内部重试与失败均计入，达到目标后下次请求轮换", { skip: !realRuntime, timeout: 15_000 }, async () => {
-	const { readRotationProgress } = await import("../session-rotation-store.ts");
+test("真实 Pi：Responses 主请求计入未完成、重试与失败，到达交接阈值也不私自换号", { skip: !realRuntime, timeout: 15_000 }, async () => {
+	const { readRotationProgress, trackRotationTurn } = await import("../session-rotation-store.ts");
 	const config: StoredProvider = { ...provider("openai-responses", "https://gateway.invalid/v1"), clientHeaderProfile: "codex-cli", sessionRotation: { mode: "fixed", interval: 3 } };
 	const id = "rotation-wire";
 	const modelsPath = await writeStateFixture({ version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {} });
@@ -364,8 +364,11 @@ test("真实 Pi：Responses 按实际发出请求计数，未完成、内部重�
 	try {
 		await reconcileProvider(pi, id, config);
 		const model = runtime.getModel(id, config.models[0]!.id)!;
-		const options = { sessionId, maxRetries: 1 };
-		const send = () => runtime.streamSimple(model, context as any, options).result();
+		const options = { sessionId, maxRetries: 1, signal: new AbortController().signal };
+		const send = () => {
+			trackRotationTurn(options.signal, sessionId);
+			return runtime.streamSimple(model, context as any, options).result();
+		};
 		await send();
 		assert.deepEqual(ids, [sessionId]);
 		assert.equal(readRotationProgress(sessionId)[0]?.used, 1);
@@ -375,14 +378,13 @@ test("真实 Pi：Responses 按实际发出请求计数，未完成、内部重�
 		assert.equal(readRotationProgress(sessionId)[0]?.used, 3);
 		assert.equal(readRotationProgress(sessionId)[0]?.total, 3);
 		assert.equal((await send()).stopReason, "stop");
-		assert.match(ids[3]!, /^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
-		assert.equal(readRotationProgress(sessionId)[0]?.remote, ids[3]);
-		assert.equal(readRotationProgress(sessionId)[0]?.used, 1);
+		assert.equal(ids[3], sessionId);
+		assert.equal(readRotationProgress(sessionId)[0]?.used, 4);
 		assert.equal(readRotationProgress(sessionId)[0]?.total, 4);
 		assert.equal(options.sessionId, sessionId);
 		assert.equal((await send()).stopReason, "error");
 		assert.equal(ids[4], ids[3]);
-		assert.equal(readRotationProgress(sessionId)[0]?.used, 2);
+		assert.equal(readRotationProgress(sessionId)[0]?.used, 5);
 		assert.equal(readRotationProgress(sessionId)[0]?.total, 5);
 	} finally {
 		globalThis.fetch = originalFetch;
@@ -390,8 +392,8 @@ test("真实 Pi：Responses 按实际发出请求计数，未完成、内部重�
 	}
 });
 
-test("真实 Pi：Responses 无客户端画像与代理时也包装 fetch 按发出请求计数", { skip: !realRuntime, timeout: 15_000 }, async () => {
-	const { readRotationProgress } = await import("../session-rotation-store.ts");
+test("真实 Pi：Responses 无画像与代理也计主请求，复用会话 ID 的后台请求不计", { skip: !realRuntime, timeout: 15_000 }, async () => {
+	const { readRotationProgress, trackRotationTurn } = await import("../session-rotation-store.ts");
 	const config: StoredProvider = { ...provider("openai-responses", "https://gateway.invalid/v1"), clientHeaderProfile: "disabled", sessionRotation: { mode: "fixed", interval: 2 } };
 	const id = "rotation-plain-fetch";
 	const modelsPath = await writeStateFixture({ version: 2, providers: { [id]: config }, managedProviderIds: [id], requestHeaderProfiles: {} });
@@ -410,15 +412,21 @@ test("真实 Pi：Responses 无客户端画像与代理时也包装 fetch 按发
 	try {
 		await reconcileProvider(pi, id, config);
 		const model = runtime.getModel(id, config.models[0]!.id)!;
-		const send = () => runtime.streamSimple(model, context as any, { sessionId }).result();
+		const signal = new AbortController().signal;
+		const send = () => {
+			trackRotationTurn(signal, sessionId);
+			return runtime.streamSimple(model, context as any, { sessionId, signal }).result();
+		};
 		assert.equal((await send()).stopReason, "stop");
 		assert.equal((await send()).stopReason, "stop");
 		assert.deepEqual(ids, [sessionId, sessionId]);
 		assert.equal(readRotationProgress(sessionId)[0]?.used, 2);
 		assert.equal(readRotationProgress(sessionId)[0]?.total, 2);
+		assert.equal((await runtime.streamSimple(model, context as any, { sessionId }).result()).stopReason, "stop");
+		assert.equal(readRotationProgress(sessionId)[0]?.used, 2);
 		assert.equal((await send()).stopReason, "stop");
-		assert.notEqual(ids[2], sessionId);
-		assert.equal(readRotationProgress(sessionId)[0]?.used, 1);
+		assert.deepEqual(ids, Array(4).fill(sessionId));
+		assert.equal(readRotationProgress(sessionId)[0]?.used, 3);
 		assert.equal(readRotationProgress(sessionId)[0]?.total, 3);
 	} finally {
 		globalThis.fetch = originalFetch;

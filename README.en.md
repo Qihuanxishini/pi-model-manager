@@ -37,7 +37,7 @@ Saving keeps the current field open. If persistence succeeds but registry or run
 - Choose Anthropic Adaptive Thinking or Legacy Thinking.
 - All protocols expose `minimal / low / medium / high / xhigh / max` and send the user's selected level by the same name (adjusting case when the protocol requires it). Availability is not restricted by model ID or existing `thinkingLevelMap`; the upstream service decides what it supports.
 - Select Standard, Fast (`priority`), or Ultrafast (`ultrafast`) service tiers per OpenAI Responses model.
-- Rotate the outgoing session ID per OpenAI Responses provider after a fixed or random number of dispatched requests.
+- Hand off unfinished work to a new Pi session with the current model after a fixed or random number of OpenAI Responses requests.
 - Route each provider directly or through its own HTTP(S) proxy.
 - Use recommended, disabled, Claude Code, Codex, Antigravity CLI, or custom client-header profiles.
 - Reference API keys as literals, `$ENV_VAR` / `${ENV_VAR}`, or Pi `!command` values.
@@ -130,14 +130,18 @@ Standard Anthropic endpoints are converted to Pi's native SDK representation in 
 
 Proxy egress uses native Node agents. Requests with the same provider, proxy URL, and upstream protocol can reuse connections. Changing the proxy URL sends new requests through a new pool; an old pool is reclaimed after 30 seconds with no active requests. Removing a temporary route does not interrupt SSE. Session shutdown aborts active forwarding and releases the pools. Whether switching nodes in a proxy client closes existing connections is controlled by that client; the extension does not monitor node selection.
 
-### Responses session ID rotation
+### Responses auto handoff
 
-In `/model-manager` → Edit provider → Transport & compatibility, use `← / →` to select Fixed count (default 100) or Random range (default 80–100). Press `Enter` to edit and `Ctrl+S` to save. This setting is off by default and only applies to `openai-responses`. Counts must be integers from 1 to 999999. A random target is drawn once on the first request of each round, inclusive of both endpoints.
+In `/model-manager` → Edit provider → Transport & compatibility → Auto handoff, use `← / →` to select Fixed count (default 100) or Random range (default 80–100). Press `Enter` to edit and `Ctrl+S` to save. This setting is off by default and applies only to managed `openai-responses` providers. Counts are integers from 1 to 999999, inclusive. **Providers with session ID rotation enabled keep their thresholds and now automatically start new sessions and send handoff summaries.**
 
-- The first round uses the original Pi ID. With a target of 100, the first 100 requests sent still use that ID. The next request uses a new one. Only the outgoing request changes, not your local session or context.
-- Counts actual HTTP requests sent upstream. Failed responses, requests already sent before cancellation, truncated output, and internal retries within a single model call each add 1. Calls that fail locally before sending do not count. If internal retries exceed the target mid-call, the new ID takes effect on the next request after the current call finishes.
-- Counters are independent per local session and provider, shared by that provider's Responses models. They survive restarts and `/reload`. Changing the interval or mode starts a fresh counter with a new ID on the next request. Turning rotation off restores the original ID; turning it back on starts at the first round.
-- Default session headers and `prompt_cache_key` (when sent) follow the outgoing ID. Explicit headers and hook overrides or deletions still take precedence. Rotation can reduce cache hits or invalidate previous server-side state. State recovery is a separate setting.
+- Main sessions with a UI count HTTP requests dispatched per provider, including requests that fail or are cancelled after dispatch and each internal retry. Background calls, subagents and the handoff turn are excluded. The first request per session and provider sets the target. Progress survives restarts and `/reload`.
+- Reaching the threshold never changes the ID on its own. After tools finish, the next model request asks the current model for a handoff summary. The session stays open when the task is done, user input is needed, the summary is invalid or the switch is cancelled. The threshold is not a hard cap: the model must call `session_handoff` as instructed.
+- Pi creates a new session, restores the model and thinking level, and sends the labeled summary as the first message. Previous conversations and tool records are not replayed. Use `/resume` to revisit them. Default session headers and `prompt_cache_key` (when sent) follow the new session; explicit headers and hook overrides or deletions still take precedence.
+- In the terminal, progress and the buffered message count appear above the editor. Keep typing during handoff. Plain text submitted with `Enter` is combined in order and sent alongside the summary in the first request. Unsent drafts stay in the editor. Summaries are collapsed by default; use `Ctrl+O` (Pi's configured tool expansion key) to expand them.
+- Press `Esc` to cancel. A vetoed switch restores buffered text to the old editor without sending it. If Pi has already started replacing the session, cancellation stops automatic continuation and restores text to the new editor instead. If the model finishes normally without handing off, buffered messages continue in the original session. Buffering is in memory only and excludes images and commands.
+- For observed manual `!` and `!!` commands, the switch waits for Pi to record completion. After two minutes without confirmation it skips this handoff without stopping the command. Commands entered during the final checks or switch remain in the editor for manual submission afterwards.
+- With `pi-subagents`, regular async runs can transfer in the same process. Active workflows, detached foreground work or unknown status defer handoff. For unattended switches, set `"sessionSwitch": { "promptTimeoutMs": 3000, "timeoutAnswer": "take" }` in its `~/.pi/agent/extensions/subagent/config.json`. This also affects manual switches.
+- In the `pi-subagents` transfer dialog, `Enter` buffers nonempty text. With an empty editor it confirms the selected option (default: stay here). Up/down arrows still navigate the options.
 
 | Command | Action |
 | --- | --- |
@@ -145,7 +149,7 @@ In `/model-manager` → Edit provider → Transport & compatibility, use `← / 
 | `/model-manager-session-rotation-clean` | Confirm removal of rotation records inactive for 30 days in other sessions. |
 | `/model-manager-session-rotation-clean all` | Confirm removal of rotation records for all sessions, including this one. |
 
-Cleanup skips in-flight requests and never deletes chats or settings. Cleared counters restart with the original ID.
+Cleanup skips in-flight requests and never deletes chats or settings. Clearing counters or changing the rule restarts counting on the next main request without changing the current session ID.
 
 ### Chat protocol compatibility
 
@@ -216,7 +220,7 @@ Built-in identity headers are not copied into `models.json`; native paths withou
 | Path | Purpose |
 | --- | --- |
 | `~/.pi/agent/models.json` | Native Pi provider and model definitions; the single source of truth for model configuration |
-| `~/.pi/agent/extensions/pi-model-manager/state.json` | Private metadata such as header choices, custom profiles, proxy switches, Responses service tiers and rotation rules, and Anthropic custom endpoint markers |
+| `~/.pi/agent/extensions/pi-model-manager/state.json` | Private metadata such as header choices, custom profiles, proxy switches, Responses service tiers and handoff rules, and Anthropic custom endpoint markers |
 | `~/.pi/agent/extensions/pi-model-manager/session-rotation.sqlite` | Created on demand. Keeps only current progress and temporary in-flight reservations per session and provider, not ID history or chat content. |
 
 The extension generates client headers, proxy routes, and dynamic registrations only for explicitly managed providers. Ownership requires both a managed ID in `state.json` and a `piModelManager.managed` marker on the Provider node in `models.json`; this prevents a deleted Provider ID from silently taking ownership of an unrelated native Provider that later reuses the same ID. Native providers without this ownership evidence remain unmanaged: saving unrelated settings does not rewrite their existing headers or unknown native fields. Built-in Pi providers cannot be edited or deleted through this extension.

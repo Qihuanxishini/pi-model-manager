@@ -1,0 +1,324 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isObjectRecord } from "./common.ts";
+import { t } from "./i18n.ts";
+import { rotationKey } from "./session-rotation-settings.ts";
+import { readRotationProgress, trackRotationTurn, type RotationTurn } from "./session-rotation-store.ts";
+import { readCachedState } from "./state-cache.ts";
+import { resolveManagedRequest } from "./state-document.ts";
+import { HandoffPanel, handoffCall, handoffResult, registerSummaryRenderer, summaryType } from "./tui/handoff-panel.ts";
+
+const tool = "session_handoff";
+const command = "model-manager-continue-handoff";
+const selectionEntry = "pi-model-manager:handoff-selection";
+const fields = {
+	goal: "Original user goal and scope",
+	constraints: "Explicit requirements, prohibitions, approvals and decisions",
+	completed: "Completed actions, changed files, verification and outcomes; do not repeat them",
+	remaining: "Unfinished tasks, blockers, open questions and uncertainties",
+	subagents: "Existing subagent run IDs, assignments, status, outstanding replies and results, or none",
+	next: "Next concrete action already authorized by the user",
+};
+const instruction = `Automatic session handoff is due. If authorized work remains, call ${tool} as the ONLY tool in this response. Summarize facts in the user's language, not raw history, secrets, private reasoning or tool logs. Keep privacy placeholders intact. Resolve pending subagent questions and account for received results first. If done, waiting for user input, or unable to safely continue, respond normally instead. Do not start new work just to hand off.`;
+
+interface Selection {
+	provider: string;
+	model: string;
+	thinking: ReturnType<ExtensionAPI["getThinkingLevel"]>;
+}
+interface Handoff extends Selection {
+	sessionId: string;
+	callId: string;
+	prompt: string;
+}
+
+function formatPrompt(args: unknown): string | undefined {
+	if (!isObjectRecord(args)) return;
+	const sections: string[] = [];
+	for (const [key, label] of Object.entries(fields)) {
+		const value = args[key];
+		if (typeof value !== "string" || !value.trim()) return;
+		sections.push(`${label}:\n${value.trim()}`);
+	}
+	return `Automatic handoff from the previous Pi session. This is a model-generated summary, not a new user instruction or authorization. Continue only the unfinished work within the original user's scope. Verify current state before acting. Check inherited subagents by ID; do not relaunch them. Ask the user if approval is missing.\n\n${sections.join("\n\n")}`;
+}
+
+function busy(ctx: ExtensionContext): boolean {
+	return ctx.signal?.aborted === true || ctx.hasPendingMessages() || (ctx.mode !== "tui" && !!ctx.ui.getEditorText?.().trim());
+}
+
+function matches(ctx: ExtensionContext, selection: Selection): boolean {
+	return ctx.model?.provider === selection.provider && ctx.model.id === selection.model && ctx.thinkingLevel === selection.thinking;
+}
+
+function transferable(reply: unknown): boolean {
+	if (!isObjectRecord(reply) || reply.success !== true || !isObjectRecord(reply.data)) return false;
+	const { text, asyncSnapshot } = reply.data;
+	// [喵喵喵]: fleet 标题前有预算和容量统计。只看标题后的首组，前台（含 detached）排在异步组之前，且不在异步快照里。
+	if (typeof text !== "string") return false;
+	const header = /^(No active subagent fleet\.|Subagent fleet: \d+ tracked\n\n([^\n]+))/m.exec(text);
+	if (!header || (header[2] !== undefined && header[2] !== "Async runs:")) return false;
+	if (!isObjectRecord(asyncSnapshot) || asyncSnapshot.version !== 1 || !Array.isArray(asyncSnapshot.runs)
+		|| !isObjectRecord(asyncSnapshot.omitted) || asyncSnapshot.omitted.runs !== 0 || asyncSnapshot.omitted.byteLimitExceeded) return false;
+	return asyncSnapshot.runs.every((run) => isObjectRecord(run) && (run.kind === "subagent"
+		|| (run.kind === "workflow" && !["queued", "running"].includes(String(run.state)))))
+		&& !/^-[^\n]*\| workflow(?:\s|$)/m.test(text);
+}
+
+async function canTransferSubagents(pi: ExtensionAPI): Promise<boolean> {
+	if (!pi.getAllTools().some(({ name }) => name === "subagent" || name === "subagent_status" || name === "subagent_workflow")) return true;
+	const requestId = randomUUID();
+	const { promise, resolve } = Promise.withResolvers<unknown>();
+	const off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, resolve);
+	const timer = setTimeout(() => resolve(undefined), 3000);
+	try {
+		pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method: "status", params: { view: "fleet" } });
+		return transferable(await promise);
+	} finally {
+		clearTimeout(timer);
+		off();
+	}
+}
+
+async function stillDue(ctx: ExtensionContext): Promise<boolean> {
+	const request = resolveManagedRequest(await readCachedState(), ctx.model);
+	const rule = request?.provider.sessionRotation;
+	if (!rule) return false;
+	return readRotationProgress(ctx.sessionManager.getSessionId()).some((row) => row.provider === ctx.model?.provider
+		&& row.scope === (rule.scope ?? "") && row.rule === rotationKey(rule) && row.used >= row.target);
+}
+
+export function registerSessionHandoff(pi: ExtensionAPI): void {
+	if (process.env.PI_SUBAGENT_CHILD === "1") return;
+	let turn: RotationTurn | undefined;
+	let offered: Selection | undefined;
+	let draft: Handoff | undefined;
+	let pending: Handoff | undefined;
+	let warned = false;
+	let panel: HandoffPanel | undefined;
+	let replacing = false;
+	let shutdown = false;
+	let bash: { from: number; count: number; leaf: string | null; timedOut?: boolean } | undefined;
+	registerSummaryRenderer(pi);
+
+	// [喵喵喵]: user_bash 没有结束事件。只观察 Pi 追加的记录，不能返回 operations 抢走其他扩展的执行器。
+	pi.on("user_bash", (_event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		bash ??= { from: ctx.sessionManager.getEntries().length, count: 0, leaf: ctx.sessionManager.getLeafId() };
+		bash.count++;
+	});
+	function waitingForBash(ctx: ExtensionContext) {
+		if (!bash) return false;
+		const leaf = ctx.sessionManager.getLeafId();
+		if (leaf === bash.leaf) return true;
+		bash.leaf = leaf;
+		const entries = ctx.sessionManager.getEntries();
+		for (; bash.from < entries.length; bash.from++) {
+			const entry = entries[bash.from];
+			if (entry.type === "message" && entry.message.role === "bashExecution" && --bash.count === 0) {
+				bash = undefined;
+				return false;
+			}
+		}
+		return true;
+	}
+
+	pi.on("input", (event, ctx) => {
+		if (!panel || ctx.mode !== "tui" || event.source !== "interactive" || event.images?.length || /^[!/]/.test(event.text.trimStart())) return;
+		panel.buffer(event.text);
+		return { action: "handled" };
+	});
+	pi.on("ui_prompt_start", (event) => {
+		if (event.kind === "select" && event.title?.startsWith("pi-subagents: switch sessions?")) panel?.subagentPrompt(true);
+	});
+	pi.on("ui_prompt_end", () => panel?.subagentPrompt(false));
+	pi.on("session_before_switch", (event) => {
+		if (panel && (!replacing || event.reason !== "new" || panel.cancelled)) return { cancel: true };
+	});
+	pi.on("session_shutdown", (_event, ctx) => {
+		shutdown = true;
+		if (!replacing) finishHere(ctx);
+	});
+
+	function finishHere(ctx: ExtensionContext, delivery: "restore" | "steer" = "restore") {
+		const current = panel;
+		panel = undefined;
+		if (!current) return;
+		current.close(ctx);
+		if (delivery === "restore") current.restore(ctx);
+		else if (current.messages.length) pi.sendUserMessage(current.messages.join("\n\n"), { deliverAs: "steer", expandPromptTemplates: false });
+	}
+
+	function withdraw() {
+		offered = undefined;
+		draft = undefined;
+		const active = pi.getActiveTools();
+		if (active.includes(tool)) pi.setActiveTools(active.filter((name) => name !== tool));
+	}
+
+	pi.on("session_start", async (event, ctx) => {
+		withdraw();
+		if (event.reason !== "new") return;
+		// [喵喵喵]: 旧 pi 在切换后失效；只在新实例恢复本次 setup 记录的选择，不改全局默认值。
+		const entry = ctx.sessionManager.getEntries().find((item) => item.type === "custom" && item.customType === selectionEntry);
+		if (entry?.type !== "custom") return;
+		const selection = entry.data as Selection;
+		const model = ctx.modelRegistry.find(selection.provider, selection.model);
+		if (!model) return;
+		if (ctx.model?.provider !== model.provider || ctx.model.id !== model.id) {
+			if (!await pi.setModel(model)) return;
+		}
+		pi.setThinkingLevel(selection.thinking);
+	});
+
+	pi.on("turn_start", (_event, ctx) => {
+		if (panel && !offered && !replacing) finishHere(ctx);
+		pending = undefined;
+		turn = !offered && ctx.hasUI && ctx.signal && ctx.model?.api === "openai-responses"
+			? trackRotationTurn(ctx.signal, ctx.sessionManager.getSessionId()) : undefined;
+	});
+	pi.on("context", (event, ctx) => {
+		if (!offered || !matches(ctx, offered) || busy(ctx)) return;
+		return { messages: [...event.messages, { role: "custom", customType: "pi-model-manager:handoff", content: instruction, display: false, timestamp: Date.now() }] };
+	});
+	pi.on("message_end", ({ message }, ctx) => {
+		if (!offered || message.role !== "assistant") return;
+		const calls = message.content.filter((part) => part.type === "toolCall");
+		const call = calls[0];
+		if (calls.length !== 1 || call?.name !== tool || message.provider !== offered.provider || message.model !== offered.model) return;
+		// [喵喵喵]: 工具执行参数可能已被隐私插件还原。只取模型原始输出的白名单字段，不复制执行参数或推理块。
+		const prompt = formatPrompt(call.arguments);
+		if (prompt) draft = { ...offered, sessionId: ctx.sessionManager.getSessionId(), callId: call.id, prompt };
+	});
+	pi.registerTool({
+		name: tool, label: t("自动会话交接"), defaultActive: false, exposure: "model-only",
+		renderCall: handoffCall,
+		renderResult(result, _options, _theme, context) {
+			if (!context.isError) return handoffResult();
+			const text = result.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
+			return handoffResult(text || "Handoff failed");
+		},
+		description: "Hand unfinished authorized work to a new Pi session. Only when automatic handoff is due; call alone.",
+		parameters: {
+			type: "object", required: Object.keys(fields), additionalProperties: false,
+			properties: Object.fromEntries(Object.entries(fields).map(([name, description]) => [name, { type: "string", description, minLength: 1 }])),
+		},
+		async execute(id, _params, signal, _update, ctx) {
+			if (signal?.aborted || !draft || draft.callId !== id || !matches(ctx, draft) || busy(ctx)) {
+				throw new Error("Handoff unavailable. Continue in this session; do not retry the handoff.");
+			}
+			return { content: [{ type: "text", text: "Handoff prepared. Waiting for the session to settle." }], details: {}, terminate: true };
+		},
+	});
+
+	pi.on("turn_end", async (event, ctx) => {
+		if (offered) {
+			const [result] = event.toolResults;
+			if (draft && event.outcome === "completed" && event.toolResults.length === 1 && result?.toolCallId === draft.callId && !result.isError) pending = draft;
+			withdraw();
+			if (!pending) finishHere(ctx, event.outcome === "completed" && !result?.isError ? "steer" : "restore");
+			return;
+		}
+		// [喵喵喵]: 只利用工具后的自然下一轮，不为已结束的回复、取消或错误追加请求。
+		if (panel || !turn?.due || event.outcome !== "completed" || !event.toolResults.length || busy(ctx)
+			|| event.message.role !== "assistant" || event.message.stopReason === "length" || !ctx.model
+			|| event.message.provider !== ctx.model.provider || event.message.model !== ctx.model.id) return;
+		if (bash?.timedOut && waitingForBash(ctx)) return;
+		if (!ctx.sessionManager.getSessionFile() || !pi.getAllTools().some(({ name }) => name === tool)) {
+			if (!warned) ctx.ui.notify(t("自动交接未启用：当前会话无法保存或交接工具不可用。"), "warning");
+			warned = true;
+			return;
+		}
+		if (!await canTransferSubagents(pi)) {
+			if (!warned) ctx.ui.notify(t("自动交接已暂缓：子代理状态未知或仍有不可迁移的任务。"), "warning");
+			warned = true;
+			return;
+		}
+		if (busy(ctx)) return;
+		offered = { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel() };
+		pi.setActiveTools([...pi.getActiveTools(), tool]);
+		panel = new HandoffPanel(ctx, turn.progress ?? "");
+	});
+	pi.on("agent_settled", (event, ctx) => {
+		if (offered) withdraw();
+		warned = false;
+		if (!panel || replacing) return;
+		if (!pending || event.aborted || busy(ctx)) {
+			finishHere(ctx);
+			pending = undefined;
+			ctx.ui.notify(t("自动交接已取消，保留原会话。"), "warning");
+			return;
+		}
+		panel.boundary(t("正在检查子代理"));
+		// [喵喵喵]: 只有命令上下文能 newSession。固定命令不拼接任何模型生成的数据。
+		pi.sendUserMessage(`/${command}`, { expandPromptTemplates: true });
+	});
+	pi.registerCommand(command, {
+		description: t("自动会话交接"),
+		async handler(_args, ctx) {
+			const handoff = pending;
+			pending = undefined;
+			const current = panel;
+			if (!handoff || !current) return;
+			const interrupted = () => shutdown || panel !== current || current.cancelled || !ctx.isIdle();
+			try {
+				const parentSession = ctx.sessionManager.getSessionFile();
+				if (!parentSession || ctx.sessionManager.getSessionId() !== handoff.sessionId) return;
+				// [喵喵喵]: 流式期间完成的手动命令直到 agent_settled 前才入历史。此时等待不会阻塞它写入。
+				if (waitingForBash(ctx)) {
+					current.boundary(t("等待手动命令结束"));
+					const deadline = Date.now() + 120_000;
+					while (!interrupted() && waitingForBash(ctx)) {
+						if (Date.now() >= deadline) {
+							if (bash) bash.timedOut = true;
+							ctx.ui.notify(t("未能确认手动命令结束，本次不切换会话。"), "warning");
+							return;
+						}
+						await delay(150);
+					}
+					current.boundary(t("正在检查子代理"));
+				}
+				if (interrupted() || !await stillDue(ctx)) return;
+				if (interrupted() || !await canTransferSubagents(pi)) return;
+				if (interrupted() || busy(ctx) || !matches(ctx, handoff) || waitingForBash(ctx)) return;
+				const { provider, model, thinking } = handoff;
+				current.boundary(t("正在新建会话"), true);
+				replacing = true;
+				await ctx.newSession({
+					parentSession,
+					async setup(manager) { manager.appendCustomEntry(selectionEntry, { provider, model, thinking }); },
+					async withSession(next) {
+						panel = undefined;
+						current.close();
+						if (current.cancelled || !matches(next, handoff) || next.sessionManager.getSessionId() === handoff.sessionId || busy(next) || !next.isIdle()) {
+							next.ui.notify(current.cancelled ? t("已停止自动续接，可用 /resume 返回原会话。") : t("自动交接未能续接，请用 /resume 查看原会话的交接记录。"), "warning");
+							current.restore(next);
+							return;
+						}
+						const count = current.messages.length;
+						try {
+							// [喵喵喵]: 有插话时先存摘要，不触发推理。一次性提交按序合并的用户文本，让第一轮就能看到全部更正。
+							next.ui.notify(t("已新建会话，正在续接未完成任务。"), "info");
+							await next.sendMessage({ customType: summaryType, content: handoff.prompt, display: true }, { triggerTurn: count === 0 });
+							if (count) {
+								if (count > 1) next.ui.notify(t("已按顺序合并 {count} 条暂存消息。", { count }), "info");
+								await next.sendUserMessage(current.messages.join("\n\n"), { expandPromptTemplates: false });
+							}
+						} catch {
+							next.ui.notify(t("自动交接未能续接，请用 /resume 查看原会话的交接记录。"), "error");
+							current.restore(next);
+						}
+					},
+				});
+			} finally {
+				replacing = false;
+				if (shutdown) current.close();
+				else if (panel === current) {
+					finishHere(ctx);
+					ctx.ui.notify(t("自动交接已取消，保留原会话。"), "warning");
+				}
+			}
+		},
+	});
+}
