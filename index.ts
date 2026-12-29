@@ -95,7 +95,8 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	pi.on("session_shutdown", async () => {
 		await closeLocalProxyServer();
 	});
-	registerSessionHandoff(pi);
+	const rotationCommand = "model-manager-session-rotation";
+	const handoff = registerSessionHandoff(pi, rotationCommand);
 
 	pi.registerCommand("model-manager", {
 		description: t("模型接入与请求配置 / Model and provider settings"),
@@ -108,9 +109,10 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 		},
 	});
 
-	pi.registerCommand("model-manager-session-rotation", {
+	pi.registerCommand(rotationCommand, {
 		description: t("查看当前会话各接入的已发请求次数"),
-		handler: async (_args, ctx) => {
+		handler: async (args, ctx) => {
+			if (handoff && args === handoff.argument) return handoff.run(ctx);
 			if (!ctx.hasUI) return;
 			try {
 				ctx.ui.notify(await rotationSummary(ctx.sessionManager.getSessionId(), ctx.model?.provider), "info");

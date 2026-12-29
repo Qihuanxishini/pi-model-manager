@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isObjectRecord } from "./common.ts";
 import { t } from "./i18n.ts";
 import { rotationKey } from "./session-rotation-settings.ts";
@@ -10,7 +10,6 @@ import { resolveManagedRequest } from "./state-document.ts";
 import { HandoffPanel, handoffCall, handoffResult, registerSummaryRenderer, summaryType } from "./tui/handoff-panel.ts";
 
 const tool = "session_handoff";
-const command = "model-manager-continue-handoff";
 const selectionEntry = "pi-model-manager:handoff-selection";
 const fields = {
 	goal: "Original user goal and scope",
@@ -89,8 +88,10 @@ async function stillDue(ctx: ExtensionContext): Promise<boolean> {
 		&& row.scope === (rule.scope ?? "") && row.rule === rotationKey(rule) && row.used >= row.target);
 }
 
-export function registerSessionHandoff(pi: ExtensionAPI): void {
+export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string) {
 	if (process.env.PI_SUBAGENT_CHILD === "1") return;
+	// [喵喵喵]: 只有命令上下文能 newSession。复用进度命令，以实例内随机参数区分自动交接和手动查询。
+	const argument = randomUUID();
 	let turn: RotationTurn | undefined;
 	let offered: Selection | undefined;
 	let draft: Handoff | undefined;
@@ -125,6 +126,8 @@ export function registerSessionHandoff(pi: ExtensionAPI): void {
 	}
 
 	pi.on("input", (event, ctx) => {
+		// [喵喵喵]: 未注册的斜杠命令会变成普通消息，避免手动输入原内部命令时误发给模型。
+		if (event.source !== "extension" && event.text.trim() === "/model-manager-continue-handoff") return { action: "handled" };
 		if (!panel || ctx.mode !== "tui" || event.source !== "interactive" || event.images?.length || /^[!/]/.test(event.text.trimStart())) return;
 		panel.buffer(event.text);
 		return { action: "handled" };
@@ -244,19 +247,19 @@ export function registerSessionHandoff(pi: ExtensionAPI): void {
 		if (offered) withdraw();
 		warned = false;
 		if (!panel || replacing) return;
-		if (!pending || event.aborted || busy(ctx)) {
+		// [喵喵喵]: 同名命令会被 Pi 加上编号，原名不能再用于分发。
+		if (!pending || event.aborted || busy(ctx) || !pi.getCommands().some(({ source, name }) => source === "extension" && name === rotationCommand)) {
 			finishHere(ctx);
 			pending = undefined;
 			ctx.ui.notify(t("自动交接已取消，保留原会话。"), "warning");
 			return;
 		}
 		panel.boundary(t("正在检查子代理"));
-		// [喵喵喵]: 只有命令上下文能 newSession。固定命令不拼接任何模型生成的数据。
-		pi.sendUserMessage(`/${command}`, { expandPromptTemplates: true });
+		pi.sendUserMessage(`/${rotationCommand} ${argument}`, { expandPromptTemplates: true });
 	});
-	pi.registerCommand(command, {
-		description: t("自动会话交接"),
-		async handler(_args, ctx) {
+	return {
+		argument,
+		async run(ctx: ExtensionCommandContext) {
 			const handoff = pending;
 			pending = undefined;
 			const current = panel;
@@ -320,5 +323,5 @@ export function registerSessionHandoff(pi: ExtensionAPI): void {
 				}
 			}
 		},
-	});
+	};
 }
