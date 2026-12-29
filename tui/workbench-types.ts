@@ -5,14 +5,11 @@ export function ui(zh: string, en: string): string {
 	return getUiLanguage() === "en" ? en : zh;
 }
 
-export type ChoiceTone = "danger" | "muted";
-export type PickerTone = "default" | "warning" | "danger";
-
 export interface Choice {
 	id: string;
 	label: string;
 	badge?: string;
-	tone?: ChoiceTone;
+	tone?: "danger" | "muted";
 	description?: string;
 }
 
@@ -50,7 +47,7 @@ export interface WorkbenchRow {
 	};
 }
 
-export interface WorkbenchAction {
+interface WorkbenchAction {
 	label: string;
 	key: string;
 	requiresSelection?: boolean;
@@ -62,7 +59,6 @@ export interface WorkbenchPage {
 	title: string;
 	summary?: string;
 	warning?: string;
-	details?: string;
 	dirty?: boolean;
 	enterLabel?: string;
 	rows: WorkbenchRow[];

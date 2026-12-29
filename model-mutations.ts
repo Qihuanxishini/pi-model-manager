@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { formatUnknownError } from "./common.ts";
+import { formatUnknownError, getModelFullId } from "./common.ts";
 import { isBuiltinProviderId } from "./builtin-model-catalog.ts";
 import { t } from "./i18n.ts";
 import {
@@ -25,7 +25,7 @@ import {
 } from "./models-json-sync.ts";
 import { reconcileProvider, unregisterManagedProvider } from "./provider-registrar.ts";
 import { withModelRescue, type RescueNotice } from "./rescue.ts";
-import { deleteModelFromDocument, deleteProviderFromDocument, getModelFullId, upsertModelInDocument, upsertProviderInDocument, validateModelDraft, validateProviderDraft } from "./state-document.ts";
+import { deleteModelFromDocument, deleteProviderFromDocument, upsertModelInDocument, upsertProviderInDocument, validateModelDraft, validateProviderDraft } from "./state-document.ts";
 import type { ConfigurationChangeResult, ModelDraft, ProviderDraft, StateDocument } from "./types.ts";
 import { isChatModelEntry, type ModelsJsonDocument } from "./models-json-manager.ts";
 import type { ConfigurationSnapshot } from "./state-store.ts";

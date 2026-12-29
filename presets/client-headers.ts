@@ -60,20 +60,20 @@ export function resolveProviderCustomHeaders(
 	return (profileId && requestHeaderProfiles[profileId]?.headers) || selection.customClientHeaders || {};
 }
 
-function getRecommendedClientHeaderProfile(api: ApiKind): ClientHeaderProfileId {
+function getRecommendedClientHeaderProfile(api: string): ClientHeaderProfileId {
 	if (api === "anthropic-messages") return "claude-code";
 	if (api === "openai-completions" || api === "openai-responses") return "codex-cli";
 	if (api === "google-generative-ai") return "antigravity-cli";
 	return "disabled";
 }
 
-export function resolveClientHeaderProfile(profile: ClientHeaderProfileId, api: ApiKind): ClientHeaderProfileId {
+export function resolveClientHeaderProfile(profile: ClientHeaderProfileId, api: string): ClientHeaderProfileId {
 	return profile === "recommended" ? getRecommendedClientHeaderProfile(api) : profile;
 }
 
 export function getClientHeadersForProfile(
 	profile: ClientHeaderProfileId,
-	api: ApiKind,
+	api: string,
 	customHeaders: Record<string, string>,
 ): Record<string, string> | undefined {
 	const resolved = resolveClientHeaderProfile(profile, api);

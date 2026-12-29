@@ -5,9 +5,10 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import { getBuiltinProviderDefaults } from "./builtin-model-catalog.ts";
-import { cloneJson, cloneStringRecord, copyNativeModelOptions, hasStringRecordEntries, isObjectRecord } from "./common.ts";
+import { cloneJson, cloneStringRecord, copyNativeModelOptions, getModelFullId, hasStringRecordEntries, isObjectRecord } from "./common.ts";
 import { readStableTextFileSnapshot } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
+import { isApiKind } from "./model-api.ts";
 import {
 	getModelsJsonPath,
 	hasPluginManagedProviderMarker,
@@ -43,16 +44,7 @@ import type {
 } from "./types.ts";
 import { ZERO_COST } from "./types.ts";
 
-const API_KINDS = new Set<ApiKind>(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]);
 const INPUT_KINDS = new Set<ModelInputKind>(["text", "image"]);
-
-function asApiKind(value: unknown): ApiKind | undefined {
-	return typeof value === "string" && API_KINDS.has(value as ApiKind) ? value as ApiKind : undefined;
-}
-
-function getFullModelId(providerId: string, modelId: string): string {
-	return `${providerId}/${modelId}`;
-}
 
 function readNonNegativeNumber(value: unknown): number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
@@ -122,12 +114,13 @@ function buildStoredModelFromModelsJson(
 ): StoredModel | undefined {
 	if (!model.id || typeof model.id !== "string") return undefined;
 	const explicitApi = typeof model.api === "string" && model.api ? model.api : undefined;
-	const effectiveApi = asApiKind(explicitApi) ?? providerApi;
+	const effectiveApi = explicitApi ?? providerApi;
 	const modelCompat = model.compat ? cloneJson(model.compat) : undefined;
 	const customHeaders = managed && clientHeaderProfile === "custom"
 		? getClientHeadersForProfile("custom", effectiveApi, customClientHeaders)
 		: undefined;
-	const modelMetadata = metadata.models[getFullModelId(providerId, model.id)];
+	// [喵喵喵]: 原生接入可能复用旧 ID；仅在两侧接管标记都有效时读取模型私有配置。
+	const modelMetadata = managed ? metadata.models[getModelFullId(providerId, model.id)] : undefined;
 	const nativeHeaders = managed
 		? stripProviderInheritedHeaders(stripManagedClientHeaders(model.headers,
 			modelMetadata?.generatedClientHeaders ?? customHeaders, modelMetadata?.shadowedModelHeaders), providerHeaders)
@@ -170,7 +163,7 @@ async function buildStoredProviderFromModelsJson(
 
 	const firstModel = rawModels[0];
 	const builtInDefaults = await getBuiltinProviderDefaults(providerId);
-	const api = asApiKind(entry.api) ?? asApiKind(firstModel?.api) ?? asApiKind(builtInDefaults?.api);
+	const api = [entry.api, firstModel?.api, builtInDefaults?.api].find(isApiKind);
 	const nativeBaseUrl = entry.baseUrl ?? firstModel?.baseUrl ?? builtInDefaults?.baseUrl;
 	if (!api || !nativeBaseUrl) return undefined;
 
@@ -251,7 +244,7 @@ export async function buildStateDocumentFromModelsJson(
 	};
 }
 
-export interface StateSourceSnapshot {
+interface StateSourceSnapshot {
 	models: ModelsJsonSnapshot;
 	metadata: MetadataStateSnapshot;
 }

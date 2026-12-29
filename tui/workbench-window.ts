@@ -3,7 +3,7 @@ import * as native from "@earendil-works/pi-tui";
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import { formatUnknownError } from "../common.ts";
 import { plainTerminalText as plain } from "./ui-helpers.ts";
-import { ui, type Choice, type ChoiceResult, type PickerTone, type WorkbenchRow, type WorkbenchView } from "./workbench-types.ts";
+import { ui, type Choice, type ChoiceResult, type WorkbenchRow, type WorkbenchView } from "./workbench-types.ts";
 
 interface ListState { selected: string; query: string; offset: number }
 interface Picker {
@@ -15,10 +15,9 @@ interface Picker {
 	searchable: boolean;
 	allowSave: boolean;
 	allowRefresh: boolean;
-	tone: PickerTone;
 	message?: string;
 	subject?: string;
-	messageTone?: "warning" | "muted" | "text";
+	messageTone?: "warning" | "muted";
 	confirmMode?: boolean;
 	rank?: (ids: string[], query: string) => string[];
 	messageOffset: number;
@@ -27,12 +26,10 @@ interface Picker {
 	resolve: (result: ChoiceResult | undefined) => void;
 }
 
-export interface ConfirmOptions {
+interface ConfirmOptions {
 	subject?: string;
 	confirmLabel?: string;
-	cancelLabel?: string;
-	tone?: PickerTone;
-	messageTone?: "warning" | "muted" | "text";
+	messageTone?: Picker["messageTone"];
 }
 interface Editing {
 	row: WorkbenchRow;
@@ -113,7 +110,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		title: string,
 		options: Choice[],
 		selected?: string,
-		settings: { message?: string; subject?: string; messageTone?: Picker["messageTone"]; confirmMode?: boolean; searchable?: boolean; rank?: Picker["rank"]; allowSave?: boolean; allowRefresh?: boolean; tone?: PickerTone } = {},
+		settings: Partial<Pick<Picker, "message" | "subject" | "messageTone" | "confirmMode" | "searchable" | "rank" | "allowSave" | "allowRefresh">> = {},
 	): Promise<ChoiceResult | undefined> {
 		if (this.closed) return undefined;
 		return new Promise((resolve) => {
@@ -121,23 +118,21 @@ export class ModelManagerWindow implements Component, Focusable {
 			this.pickerInput = searchable
 				? new native.Input({ prompt: "/ ", placeholder: ui("输入关键词搜索…", "Type to search…"), placeholderStyle: (text) => this.theme.fg("muted", text) })
 				: new native.Input();
-			this.picker = { title, options, selected: selected ?? options[0]?.id ?? "", query: "", searching: searchable, searchable, allowSave: false, allowRefresh: false, tone: "default", messageOffset: 0, messageHeight: 1, ...settings, resolve };
+			this.picker = { title, options, selected: selected ?? options[0]?.id ?? "", query: "", searching: searchable, searchable, allowSave: false, allowRefresh: false, messageOffset: 0, messageHeight: 1, ...settings, resolve };
 			this.refresh();
 		});
 	}
 
 	async confirm(title: string, message: string, options: ConfirmOptions = {}): Promise<boolean> {
-		const tone = options.tone ?? "danger";
 		// [喵喵喵]: 确认项固定放第一项并默认选中，便于按 D 后直接回车删除；Esc 或下移可取消。
 		const result = await this.choose(title, [
-			{ id: "confirm", label: options.confirmLabel ?? ui("确认删除", "Confirm delete"), tone: tone === "danger" ? "danger" : undefined },
-			{ id: "cancel", label: options.cancelLabel ?? ui("取消", "Cancel"), tone: "muted" },
+			{ id: "confirm", label: options.confirmLabel ?? ui("确认删除", "Confirm delete"), tone: "danger" },
+			{ id: "cancel", label: ui("取消", "Cancel"), tone: "muted" },
 		], "confirm", {
 			message,
 			subject: options.subject,
 			messageTone: options.messageTone ?? "muted",
 			confirmMode: true,
-			tone,
 		});
 		return result?.id === "confirm";
 	}
@@ -277,7 +272,7 @@ export class ModelManagerWindow implements Component, Focusable {
 			return;
 		}
 		if (matches(data, "?") || matches(data, "shift+/")) {
-			const message = [this.notice?.text, view.page.warning, rowDescription(list.selected), view.page.summary, view.page.details, this.hints(view).map(([key, label]) => `${key} ${label}`).join(" · ")].filter(Boolean).join("\n");
+			const message = [this.notice?.text, view.page.warning, rowDescription(list.selected), view.page.summary, this.hints(view).map(([key, label]) => `${key} ${label}`).join(" · ")].filter(Boolean).join("\n");
 			this.run(async () => { await this.choose(ui("详细信息", "Details"), [{ id: "back", label: ui("返回", "Back") }], "back", { message }); });
 			return;
 		}
@@ -527,13 +522,13 @@ export class ModelManagerWindow implements Component, Focusable {
 		this.tooSmall = width < 24 || height < 8;
 		if (this.tooSmall) return [native.truncateToWidth(ui("请放大终端 · Esc 返回", "Enlarge terminal · Esc back"), width)];
 		const inner = width - 4;
-		const pickerTone = this.picker?.tone;
-		const titlePrefix = pickerTone === "danger" || pickerTone === "warning" ? "⚠ " : "";
+		const confirming = this.picker?.confirmMode;
+		const titlePrefix = confirming ? "⚠ " : "";
 		const title = `${titlePrefix}${plain(this.picker?.title ?? `${ui("模型管理", "Model manager")} / ${view.page.title}${this.editing?.multiline ? ` / ${this.editing.row.label}` : ""}`)}`;
 		const dirty = !this.picker && (view.page.dirty || this.hasPendingInput()) ? this.theme.fg("warning", ui("  ● 未保存", "  ● Unsaved")) : "";
 		const heading = native.truncateToWidth(` ${title}`, Math.max(1, width - 3 - native.visibleWidth(dirty))) + dirty + " ";
-		const borderColor = pickerTone === "danger" ? "error" : pickerTone === "warning" ? "warning" : "borderMuted";
-		const titleColor = pickerTone === "danger" ? "error" : pickerTone === "warning" ? "warning" : "accent";
+		const borderColor = confirming ? "error" : "borderMuted";
+		const titleColor = confirming ? "error" : "accent";
 		const border = (text: string) => this.theme.fg(borderColor, text);
 		const lines = [border("╭") + this.theme.bold(this.theme.fg(titleColor, heading)) + border("─".repeat(Math.max(0, width - 2 - native.visibleWidth(heading)))) + border("╮")];
 		const frame = (line: string) => border("│ ") + fit(line, inner) + border(" │");

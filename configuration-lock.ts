@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { getErrorCode } from "./common.ts";
 import { t } from "./i18n.ts";
 import { STATE_DIR } from "./state-metadata-store.ts";
 
@@ -71,12 +72,6 @@ function lockPublicationError(error: unknown): Error {
 	return new Error(t("无法发布配置锁的硬链接（{code}）：{path}；请检查目录权限、文件系统硬链接支持或目录占用。", {
 		code: getErrorCode(error) ?? "UNKNOWN", path: LOCK_PATH,
 	}), { cause: error });
-}
-
-function getErrorCode(error: unknown): string | undefined {
-	return error instanceof Error && "code" in error
-		? String((error as NodeJS.ErrnoException).code)
-		: undefined;
 }
 
 function isWindowsDirectoryBusy(error: unknown): boolean {

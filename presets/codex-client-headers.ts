@@ -1,6 +1,6 @@
 // Codex 稳定身份画像；插件与私有捕获同步工具共用，避免刷新后把生成版本误当成显式配置。
 
-export function codexIdentityFromUserAgent(userAgent: string | null | undefined): Record<string, string> {
+function codexIdentityFromUserAgent(userAgent: string | null | undefined): Record<string, string> {
 	const match = userAgent?.match(/^(codex[-_a-z0-9]*)\/(\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?)(?:\s|$)/i);
 	return match ? { originator: match[1]!, version: match[2]! } : {};
 }

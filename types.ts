@@ -5,15 +5,16 @@
 //   *Outcome → 异步流程结果联合类型
 
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ApiKind } from "./model-api.ts";
 
 // ========== 基础枚举 ==========
 
-export type ApiKind = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+export type { ApiKind };
 export type ModelInputKind = "text" | "image";
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ThinkingLevelMap = Partial<Record<ThinkingLevel, string | null>>;
-export type ReasoningMode = "enabled" | "disabled";
-export type AnthropicThinkingProtocol = "adaptive" | "legacy";
+type ReasoningMode = "enabled" | "disabled";
+type AnthropicThinkingProtocol = "adaptive" | "legacy";
 export type OpenAIChatCompatibilityMode = "standard" | "compatible";
 export type BuiltInClientHeaderProfileId = "claude-code" | "codex-cli" | "antigravity-cli";
 export type ClientHeaderProfileId = "recommended" | "disabled" | BuiltInClientHeaderProfileId | "custom";
@@ -138,7 +139,8 @@ export interface ModelDraft {
 	/** 模型发现沿用的原生头，不作为表单可编辑字段。 */
 	providerHeaders?: Record<string, string>;
 	modelHeaders?: Record<string, string>;
-	api: ApiKind;
+	/** 模型的实际协议，包括 Pi 支持但不在接入预设中的原生协议。 */
+	api: string;
 	baseUrl: string;
 	apiKey: string;
 	authHeader: boolean;

@@ -3,19 +3,7 @@
 // 为受管理的 Responses 接入提取首条系统规则，保持顶层 instructions 的接入约定。
 
 import { isObjectRecord } from "./common.ts";
-import type { StateDocument } from "./types.ts";
-
-type ActiveModelRef = {
-	provider: string;
-	id: string;
-	api: string;
-};
-
 type PayloadRecord = Record<string, unknown>;
-
-function isPayloadRecord(payload: unknown): payload is PayloadRecord {
-	return isObjectRecord(payload);
-}
 
 function isPromptRole(role: unknown): role is "developer" | "system" {
 	return role === "developer" || role === "system";
@@ -40,9 +28,7 @@ function extractTextInstruction(content: unknown): string | undefined {
 	return instruction.trim() ? instruction : undefined;
 }
 
-
-function normalizeOpenAIResponsesInstructionsPayload(payload: unknown): PayloadRecord | undefined {
-	if (!isPayloadRecord(payload)) return undefined;
+export function normalizeOpenAIResponsesInstructionsPayload(payload: PayloadRecord): PayloadRecord | undefined {
 	if (payload.instructions !== undefined) return undefined;
 
 	const input = payload.input;
@@ -59,20 +45,4 @@ function normalizeOpenAIResponsesInstructionsPayload(payload: unknown): PayloadR
 		instructions,
 		input: input.slice(1),
 	};
-}
-
-export function normalizeManagedOpenAIResponsesPayload(
-	payload: unknown,
-	model: ActiveModelRef | undefined,
-	state: StateDocument,
-): PayloadRecord | undefined {
-	if (!model || model.api !== "openai-responses") return undefined;
-	if (!isPayloadRecord(payload) || payload.model !== model.id) return undefined;
-
-	const provider = state.providers[model.provider];
-	if (!provider?.managed) return undefined;
-	const storedModel = provider.models.find((candidate) => candidate.id === model.id);
-	if (!storedModel || (storedModel.api ?? provider.api) !== model.api) return undefined;
-
-	return normalizeOpenAIResponsesInstructionsPayload(payload);
 }

@@ -17,6 +17,7 @@ import {
 	isCommandConfigValue,
 } from "./config-value-reference.ts";
 import { joinLocalizedList, t } from "./i18n.ts";
+import { isApiKind, supportsFastMode } from "./model-api.ts";
 import { rotationDraft, rotationFromDraft, rotationKey, validateRotation } from "./session-rotation-settings.ts";
 import { RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts";
 import { findPresetForApi } from "./presets/providers.ts";
@@ -39,29 +40,33 @@ import { DEFAULT_PROVIDER_HTTP_PROXY_URL, ZERO_COST } from "./types.ts";
 
 // ========== 小工具 ==========
 
-const API_KINDS: ApiKind[] = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
 const ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const MAX_PROVIDER_ID_LENGTH = 48;
-
-function isApiKind(value: unknown): value is ApiKind {
-	return typeof value === "string" && API_KINDS.includes(value as ApiKind);
-}
 
 function getOpenAIChatCompatibilityMode(compat: CompatSettings | undefined): OpenAIChatCompatibilityMode {
 	return compat?.supportsDeveloperRole === false ? "compatible" : "standard";
 }
 
-export function getModelFullId(providerId: string, modelId: string): string {
-	return `${providerId}/${modelId}`;
+export interface ManagedRequestContext {
+	provider: StoredProvider;
+	storedModel: StoredModel;
+}
+
+export function resolveManagedRequest(
+	state: StateDocument,
+	model: { provider: string; id: string; api: string } | undefined,
+): ManagedRequestContext | undefined {
+	if (!model) return undefined;
+	const provider = state.providers[model.provider];
+	if (!provider?.managed) return undefined;
+	const storedModel = provider.models.find((candidate) => candidate.id === model.id);
+	// [喵喵喵]: 请求归属按原生协议精确匹配，不可把未知的模型级协议回退成接入默认协议。
+	if (!storedModel || (storedModel.api ?? provider.api) !== model.api) return undefined;
+	return { provider, storedModel };
 }
 
 export function getProviderDisplayName(providerId: string, provider: StoredProvider): string {
 	return trimOrFallback(provider.name, providerId.replace(/^custom-/, ""));
-}
-
-
-export function getApiKeyEnvVarName(apiKey: string): string | undefined {
-	return getSingleConfigValueEnvVarName(apiKey);
 }
 
 export function getAuthStatusText(apiKey: string | undefined): string {
@@ -71,7 +76,7 @@ export function getAuthStatusText(apiKey: string | undefined): string {
 	if (envVarNames.length === 0) return "literal apiKey";
 	const missingNames = envVarNames.filter((name) => !process.env[name]);
 	if (missingNames.length > 0) return `env missing: ${missingNames.join(", ")}`;
-	const singleEnvVarName = getApiKeyEnvVarName(apiKey);
+	const singleEnvVarName = getSingleConfigValueEnvVarName(apiKey);
 	return singleEnvVarName ? `env ${singleEnvVarName}` : `env template: ${envVarNames.join(", ")}`;
 }
 
@@ -98,7 +103,7 @@ export function createProviderDraft(api: ApiKind = "openai-responses"): Provider
 }
 
 export function createProviderDraftFromStored(providerId: string, stored: StoredProvider): ProviderDraft {
-	const api = isApiKind(stored.api) ? stored.api : "openai-completions";
+	const { api } = stored;
 	const preset = findPresetForApi(api);
 	return {
 		providerId,
@@ -157,10 +162,7 @@ export function createModelDraftFromStoredModel(
 	stored: StoredProvider,
 	model: StoredModel,
 ): ModelDraft {
-	const providerApi = isApiKind(stored.api) ? stored.api : "openai-completions";
-	const effectiveApi = isApiKind(model.api) ? model.api : providerApi;
-	const preset = findPresetForApi(effectiveApi);
-	const reasoning = model.reasoning ?? preset.defaultReasoning;
+	const effectiveApi = model.api ?? stored.api;
 	const modelAdaptiveOverride = model.compat?.forceAdaptiveThinking;
 	const usesAdaptiveThinking = modelAdaptiveOverride === true
 		|| (modelAdaptiveOverride === undefined && stored.compat?.forceAdaptiveThinking === true);
@@ -174,7 +176,7 @@ export function createModelDraftFromStoredModel(
 			? model.baseUrl ?? stored.baseUrl
 			: fromNativeBaseUrl(effectiveApi, model.baseUrl ?? stored.baseUrl),
 		apiKey: stored.apiKey ?? "",
-		authHeader: stored.authHeader ?? preset.authHeader,
+		authHeader: stored.authHeader ?? false,
 		clientHeaderProfile: stored.clientHeaderProfile ?? "recommended",
 		requestHeaderProfileId: stored.requestHeaderProfileId,
 		customClientHeaders: cloneStringRecord(stored.customClientHeaders),
@@ -183,14 +185,14 @@ export function createModelDraftFromStoredModel(
 
 		modelId: model.id,
 		modelName: model.name ?? "",
-		inputKinds: [...(model.input ?? preset.inputKinds)],
-		reasoningMode: reasoning ? "enabled" : "disabled",
+		inputKinds: [...model.input],
+		reasoningMode: model.reasoning ? "enabled" : "disabled",
 		anthropicThinkingProtocol: effectiveApi === "anthropic-messages"
 			? (usesAdaptiveThinking ? "adaptive" : "legacy")
 			: undefined,
-		contextWindow: model.contextWindow ?? preset.contextWindow,
-		maxTokens: model.maxTokens ?? preset.maxTokens,
-		openAIServiceTier: effectiveApi === "openai-responses" ? model.openAIServiceTier : undefined,
+		contextWindow: model.contextWindow,
+		maxTokens: model.maxTokens,
+		openAIServiceTier: supportsFastMode(stored.managed, effectiveApi) ? model.openAIServiceTier : undefined,
 	};
 }
 
@@ -326,8 +328,7 @@ export function getProviderChangeWarnings(
 
 function keepModelFieldsSupportedByApi(model: StoredModel, providerApi: ApiKind): StoredModel {
 	const next = { ...model };
-	const effectiveApi = isApiKind(model.api) ? model.api : providerApi;
-	if (effectiveApi !== "openai-responses") delete next.openAIServiceTier;
+	if ((model.api ?? providerApi) !== "openai-responses") delete next.openAIServiceTier;
 	const thinkingLevelMap = normalizeThinkingLevelMap(next.reasoning);
 	if (thinkingLevelMap) next.thinkingLevelMap = thinkingLevelMap;
 	else delete next.thinkingLevelMap;
@@ -405,7 +406,7 @@ export function buildModelFromDraft(
 	const modelId = draft.modelId.trim();
 	const reasoning = draft.reasoningMode === "enabled";
 	const compat: CompatSettings = cloneJson(existing?.compat) ?? {};
-	const effectiveApi = isApiKind(existing?.api) ? existing.api : draft.api;
+	const effectiveApi = existing?.api ?? draft.api;
 	const thinkingLevelMap = normalizeThinkingLevelMap(reasoning);
 
 	const next: StoredModel = {
@@ -426,7 +427,7 @@ export function buildModelFromDraft(
 
 	if (thinkingLevelMap) next.thinkingLevelMap = thinkingLevelMap;
 
-	if (effectiveApi === "openai-responses" && (draft.openAIServiceTier === "priority" || draft.openAIServiceTier === "ultrafast")) {
+	if (supportsFastMode(draft.providerManaged, effectiveApi) && (draft.openAIServiceTier === "priority" || draft.openAIServiceTier === "ultrafast")) {
 		next.openAIServiceTier = draft.openAIServiceTier;
 	}
 
@@ -445,7 +446,7 @@ export function buildModelFromDraft(
 	} else if (effectiveApi === "anthropic-messages" && draft.reasoningMode !== "enabled" && providerCompat?.forceAdaptiveThinking === true) {
 		// [喵喵喵]: 关闭推理但接入级强制 adaptive 时显式写 false 覆盖继承值，否则合并后仍会注入 beta 请求头
 		compat.forceAdaptiveThinking = false;
-	} else {
+	} else if (isApiKind(effectiveApi)) {
 		delete compat.forceAdaptiveThinking;
 	}
 

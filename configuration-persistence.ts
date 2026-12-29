@@ -5,7 +5,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { unlink } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { atomicWriteText, SECURE_FILE_MODE } from "./atomic-write.ts";
-import { formatUnknownError, isObjectRecord, stringifyJson } from "./common.ts";
+import { formatUnknownError, getErrorCode, isObjectRecord, stringifyJson } from "./common.ts";
 import { withConfigurationLock } from "./configuration-lock.ts";
 import { hashTextContent, readFileSignature, readStableTextFileSnapshot } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
@@ -40,7 +40,7 @@ interface PreparedConfigurationChange {
 	removedProviderIds: string[];
 }
 
-export type PrepareConfigurationChange = (latest: StateDocument, native: ModelsJsonDocument) => PreparedConfigurationChange;
+type PrepareConfigurationChange = (latest: StateDocument, native: ModelsJsonDocument) => PreparedConfigurationChange;
 
 export function assertTargetUnchanged(expected: unknown, current: unknown): void {
 	if (!isDeepStrictEqual(expected, current)) {
@@ -48,7 +48,7 @@ export function assertTargetUnchanged(expected: unknown, current: unknown): void
 	}
 }
 
-export interface ConfigurationCommitResult {
+interface ConfigurationCommitResult {
 	document: StateDocument;
 	warnings: string[];
 }
@@ -68,12 +68,6 @@ interface ConfigurationTransactionJournal {
 }
 
 const TRANSACTION_PATH = CONFIGURATION_TRANSACTION_PATH;
-
-function getErrorCode(error: unknown): string | undefined {
-	return error instanceof Error && "code" in error
-		? String((error as NodeJS.ErrnoException).code)
-		: undefined;
-}
 
 function createTransition(oldSource: string | undefined, targetSource: string): FileTransition {
 	return {

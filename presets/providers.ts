@@ -3,7 +3,7 @@
 import type { ApiKind, ModelInputKind, ProviderDraft } from "../types.ts";
 import { resolveProviderDraftBaseUrl } from "../runtime-base-url.ts";
 
-export interface ProviderPreset {
+interface ProviderPreset {
 	api: ApiKind;
 	defaultProviderName: string;
 	baseUrl: string;

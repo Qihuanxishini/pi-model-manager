@@ -6,13 +6,13 @@
 
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { t } from "../i18n.ts";
+import { API_KINDS, supportsFastMode } from "../model-api.ts";
 import { getAuthStatusText, getProviderDisplayName } from "../state-document.ts";
 import { getClientHeaderProfileDisplay, getClientHeaderProfileLabel, resolveClientHeaderProfile } from "../presets/client-headers.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
 import type {
 	ApiKind,
 	ClientHeaderProfileId,
-	OpenAIServiceTier,
 	StoredModel,
 	StoredProvider,
 	StoredRequestHeaderProfile,
@@ -43,7 +43,7 @@ interface FixedColumn {
 	color?: ThemeColor;
 }
 
-export function fitColumn(text: string, columns: number, align: ColumnAlign = "left"): string {
+function fitColumn(text: string, columns: number, align: ColumnAlign = "left"): string {
 	const clipped = truncateToWidth(plainTerminalText(text), columns, "…");
 	const pad = " ".repeat(Math.max(0, columns - visibleWidth(clipped)));
 	return align === "right" ? pad + clipped : clipped + pad;
@@ -64,12 +64,12 @@ function formatTableHeader(line: string): string {
 	return `  ${line}`;
 }
 
-export function formatApiShort(api: ApiKind): string {
+export function formatApiShort(api: string): string {
 	if (api === "openai-responses") return "Responses";
 	if (api === "openai-completions") return "Chat";
 	if (api === "anthropic-messages") return "Claude";
 	if (api === "google-generative-ai") return "Gemini";
-	return api;
+	return plainTerminalText(api);
 }
 
 function getAuthKind(apiKey: string | undefined): string {
@@ -180,14 +180,16 @@ function formatModelThinkingCell(model: StoredModel): string {
 	return model.reasoning ? t("开") : t("关");
 }
 
-export function formatOpenAIServiceTier(tier: OpenAIServiceTier | undefined): string {
-	if (tier === "priority") return "Fast";
-	if (tier === "ultrafast") return "Ultrafast";
+function formatOpenAIServiceTier(provider: StoredProvider, model: StoredModel): string | undefined {
+	if (!supportsFastMode(provider.managed, model.api ?? provider.api)) return undefined;
+	if (model.openAIServiceTier === "priority") return "Fast";
+	if (model.openAIServiceTier === "ultrafast") return "Ultrafast";
 	return t("标准");
 }
 
 export function formatModelSummaryLine(provider: StoredProvider, model: StoredModel): string {
-	return `${formatModelInputCell(model)} · Thinking ${formatModelThinkingCell(model)} · ${t("上下文")} ${formatContextWindow(model.contextWindow)} · ${t("输出")} ${formatContextWindow(model.maxTokens)}${provider.api === "openai-responses" ? ` · Fast ${formatOpenAIServiceTier(model.openAIServiceTier)}` : ""}`;
+	const tier = formatOpenAIServiceTier(provider, model);
+	return `${formatModelInputCell(model)} · Thinking ${formatModelThinkingCell(model)} · ${t("上下文")} ${formatContextWindow(model.contextWindow)} · ${t("输出")} ${formatContextWindow(model.maxTokens)}${tier ? ` · ${tier}` : ""}`;
 }
 
 interface ModelListCells {
@@ -200,11 +202,12 @@ interface ModelListCells {
 	fast: string;
 }
 
-export interface ModelTableOptions {
+interface ModelTableOptions {
 	theme?: Theme;
 	// 按当前数据收敛后的列宽；表头与数据行必须传同一组值才能对齐。
 	modelIdWidth?: number;
 	nameWidth?: number;
+	showFast?: boolean;
 }
 
 const MODEL_ID_COLUMN_LIMIT = 30;
@@ -225,6 +228,10 @@ export function getModelColumnWidths(models: readonly StoredModel[]): Required<P
 	};
 }
 
+export function hasFastColumn(provider: StoredProvider): boolean {
+	return provider.models.some((model) => supportsFastMode(provider.managed, model.api ?? provider.api));
+}
+
 function getModelListColumns(
 	provider: StoredProvider,
 	cells: ModelListCells,
@@ -239,11 +246,11 @@ function getModelListColumns(
 	const context: FixedColumn = { text: cells.context, width: 7, align: "right" };
 	const output: FixedColumn = { text: cells.output, width: 7, align: "right" };
 	// [喵喵喵]: priority / ultrafast 都可能额外计费，用 warning 提醒而不是当普通开关。
-	const fast: FixedColumn = { text: cells.fast, width: 8, color: cells.fast === "Fast" || cells.fast === "Ultrafast" ? "warning" : cells.fast === t("标准") ? "dim" : undefined };
+	const fast: FixedColumn = { text: cells.fast, width: 9, color: cells.fast === "Fast" || cells.fast === "Ultrafast" ? "warning" : "dim" };
 
 	const id: FixedColumn = { text: cells.modelId, width: modelIdWidth };
 	const columns = [id, name, input, thinking, context, output];
-	if (provider.api === "openai-responses") columns.push(fast);
+	if (options.showFast ?? hasFastColumn(provider)) columns.push(fast);
 	const totalWidth = () => columns.reduce((sum, column) => sum + column.width, 0) + Math.max(0, columns.length - 1) * 2;
 	for (const [column, minimum] of [[name, MODEL_NAME_COLUMN_MIN], [id, MODEL_ID_COLUMN_MIN]] as const) {
 		column.width -= Math.min(Math.max(0, column.width - minimum), Math.max(0, totalWidth() - availableWidth));
@@ -257,7 +264,7 @@ function getModelListColumns(
 	return columns;
 }
 
-function getModelListCells(model?: StoredModel): ModelListCells {
+function getModelListCells(provider: StoredProvider, model?: StoredModel): ModelListCells {
 	return model
 		? {
 			modelId: model.id,
@@ -266,7 +273,7 @@ function getModelListCells(model?: StoredModel): ModelListCells {
 			thinking: formatModelThinkingCell(model),
 			context: formatContextWindow(model.contextWindow),
 			output: formatContextWindow(model.maxTokens),
-			fast: formatOpenAIServiceTier(model.openAIServiceTier),
+			fast: formatOpenAIServiceTier(provider, model) ?? "—",
 		}
 		: {
 			modelId: t("模型 ID"),
@@ -280,7 +287,7 @@ function getModelListCells(model?: StoredModel): ModelListCells {
 }
 
 export function formatModelListHeader(provider: StoredProvider, menuWidth = 100, options: ModelTableOptions = {}): string {
-	return formatTableHeader(joinFixedColumns(getModelListColumns(provider, getModelListCells(), Math.max(0, menuWidth - 2), options)));
+	return formatTableHeader(joinFixedColumns(getModelListColumns(provider, getModelListCells(provider), Math.max(0, menuWidth - 2), options)));
 }
 
 export function formatModelListRow(
@@ -289,16 +296,17 @@ export function formatModelListRow(
 	availableWidth = 98,
 	options: ModelTableOptions = {},
 ): string {
-	return joinFixedColumns(getModelListColumns(provider, getModelListCells(model), availableWidth, options), options.theme);
+	return joinFixedColumns(getModelListColumns(provider, getModelListCells(provider, model), availableWidth, options), options.theme);
 }
 
 export function getApiChoices(): { id: ApiKind; label: string }[] {
-	return [
-		{ id: "openai-responses", label: t("OpenAI Responses · 标准 instructions/input wire") },
-		{ id: "openai-completions", label: t("OpenAI Chat · 传统 chat/completions 兼容") },
-		{ id: "anthropic-messages", label: t("Anthropic Messages · Claude / Claude Code 兼容") },
-		{ id: "google-generative-ai", label: t("Google Gemini · Gemini 原生 API") },
-	];
+	const labels: Record<ApiKind, string> = {
+		"openai-responses": t("OpenAI Responses · 标准 instructions/input wire"),
+		"openai-completions": t("OpenAI Chat · 传统 chat/completions 兼容"),
+		"anthropic-messages": t("Anthropic Messages · Claude / Claude Code 兼容"),
+		"google-generative-ai": t("Google Gemini · Gemini 原生 API"),
+	};
+	return API_KINDS.map((id) => ({ id, label: labels[id] }));
 }
 
 export function getBuiltInProfileChoices(): { id: Exclude<ClientHeaderProfileId, "custom">; label: string }[] {

@@ -1,16 +1,10 @@
 import { getClientHeadersForProfile, mergeModelRequestHeaders, resolveClientHeaderProfile, resolveProviderCustomHeaders } from "./presets/client-headers.ts";
 import { buildCodexClientHeaders } from "./presets/codex-client-headers.ts";
-import type { ApiKind, StoredModel, StoredProvider, StoredRequestHeaderProfile } from "./types.ts";
+import type { StoredModel, StoredProvider, StoredRequestHeaderProfile } from "./types.ts";
 
 type HeaderProvider = Pick<StoredProvider, "api" | "managed" | "headers" | "clientHeaderProfile" | "requestHeaderProfileId" | "customClientHeaders">;
 type HeaderModel = Pick<StoredModel, "api" | "headers">;
 type HeaderProfiles = Record<string, StoredRequestHeaderProfile>;
-
-export function resolveManagedModelApi(value: string | undefined, fallback: ApiKind): ApiKind {
-	if (value === "openai-completions" || value === "openai-responses"
-		|| value === "anthropic-messages" || value === "google-generative-ai") return value;
-	return fallback;
-}
 
 export function buildModelRequestHeaders(
 	provider: HeaderProvider,
@@ -18,7 +12,7 @@ export function buildModelRequestHeaders(
 	profiles: HeaderProfiles,
 ): Record<string, string> | undefined {
 	if (!provider.managed) return model.headers ? { ...model.headers } : undefined;
-	const api = resolveManagedModelApi(model.api, provider.api);
+	const api = model.api ?? provider.api;
 	const profile = resolveClientHeaderProfile(provider.clientHeaderProfile, api);
 	const custom = profile === "custom" ? resolveProviderCustomHeaders(provider, profiles) : {};
 	const headers = getClientHeadersForProfile(provider.clientHeaderProfile, api, custom) ?? {};
@@ -28,7 +22,7 @@ export function buildModelRequestHeaders(
 }
 
 /** 在宿主头钩子阶段补充内置身份，保留已解析的用户值和其它扩展的删除标记。 */
-export function applyBuiltinRequestHeaders(headers: Record<string, string | null>, provider: HeaderProvider, api: ApiKind): void {
+export function applyBuiltinRequestHeaders(headers: Record<string, string | null>, provider: HeaderProvider, api: string): void {
 	const profile = resolveClientHeaderProfile(provider.clientHeaderProfile, api);
 	if (!provider.managed || profile === "disabled" || profile === "custom") return;
 	const current = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));

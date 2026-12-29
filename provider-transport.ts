@@ -14,8 +14,8 @@ import type { ApiKind, StoredProvider } from "./types.ts";
 export function createProviderTransport(native: Provider, provider: StoredProvider): Provider {
 	const endpoints = new Map(provider.models.map((model) => {
 		const api = model.api ?? provider.api;
-		const baseUrl = resolveRuntimeBaseUrl(api as ApiKind, model.baseUrl ?? provider.baseUrl);
-		const profile = resolveClientHeaderProfile(provider.clientHeaderProfile, api as ApiKind);
+		const baseUrl = resolveRuntimeBaseUrl(api, model.baseUrl ?? provider.baseUrl);
+		const profile = resolveClientHeaderProfile(provider.clientHeaderProfile, api);
 		const explicitHeaderNames = new Set(Object.keys(mergeModelRequestHeaders(provider.headers, model.headers) ?? {}));
 		return [model.id, { api, baseUrl, profile, explicitHeaderNames }];
 	}));

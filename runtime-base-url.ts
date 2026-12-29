@@ -29,7 +29,7 @@ export function validateRequestBaseUrl(baseUrl: string): void {
 	if (url.username || url.password) throw new Error(t("Base URL 不支持内嵌认证；请使用 API key 或请求头配置"));
 }
 
-export function resolveRuntimeBaseUrl(api: ApiKind, baseUrl: string): string {
+export function resolveRuntimeBaseUrl(api: string, baseUrl: string): string {
 	const url = new URL(baseUrl.trim());
 	trimPath(url);
 	if (url.pathname === "/") {

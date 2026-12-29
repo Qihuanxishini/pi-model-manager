@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicWriteText } from "./atomic-write.ts";
+import { getErrorCode, isObjectRecord } from "./common.ts";
 import { DEFAULT_UI_LANGUAGE, isUiLanguage, t, type UiLanguage } from "./i18n.ts";
 import { STATE_DIR } from "./state-metadata-store.ts";
 
@@ -11,18 +12,11 @@ interface UiLanguageSettingsDocument {
 	language: UiLanguage;
 }
 
-function getErrorCode(error: unknown): string | undefined {
-	return error instanceof Error && "code" in error
-		? String((error as NodeJS.ErrnoException).code)
-		: undefined;
-}
-
-export function parseUiLanguageSettings(source: string): UiLanguage {
-	const parsed = JSON.parse(source) as unknown;
-	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+function parseUiLanguageSettings(source: string): UiLanguage {
+	const settings: unknown = JSON.parse(source);
+	if (!isObjectRecord(settings)) {
 		throw new Error(t("语言设置根节点必须是对象"));
 	}
-	const settings = parsed as { version?: unknown; language?: unknown };
 	if (settings.version !== 1) {
 		throw new Error(t("不支持的语言设置版本：{version}", { version: String(settings.version) }));
 	}

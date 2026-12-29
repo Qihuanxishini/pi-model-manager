@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ModelRuntime, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { lazyStream, type Provider } from "@earendil-works/pi-ai";
 import { createIsolatedModelRuntime, isBuiltinProviderId } from "./builtin-model-catalog.ts";
-import { resolveManagedModelApi } from "./model-request-headers.ts";
 import { mergeCompatSettings } from "./compat-settings.ts";
 import { copyNativeModelOptions, formatUnknownError } from "./common.ts";
 import { t } from "./i18n.ts";
@@ -124,7 +123,7 @@ function createProviderRegistration(
 
 function resolveModelRuntimeBaseUrl(provider: StoredProvider, model: StoredModel): string | undefined {
 	if (!model.baseUrl) return undefined;
-	return resolveRuntimeBaseUrl(resolveManagedModelApi(model.api, provider.api), model.baseUrl);
+	return resolveRuntimeBaseUrl(model.api ?? provider.api, model.baseUrl);
 }
 
 function buildModelConfig(provider: StoredProvider, model: StoredModel): ProviderChatModelConfig {

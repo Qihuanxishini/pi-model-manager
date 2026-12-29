@@ -14,7 +14,7 @@ import { redactSensitiveText, redactUrlForDisplay } from "./sensitive-redaction.
 import type { StoredProvider } from "./types.ts";
 import { DEFAULT_PROVIDER_HTTP_PROXY_URL } from "./types.ts";
 
-export interface ProviderProxyRoute {
+interface ProviderProxyRoute {
 	providerId: string;
 	upstreamOrigin: string;
 	proxyUrl: string;

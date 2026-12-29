@@ -1,5 +1,4 @@
 // 通用小工具：JSON 解析、字符串处理、错误格式化、克隆。
-// 与 pi-model-add/common.ts 等价；后续 step 不再依赖旧插件。
 
 import { t } from "./i18n.ts";
 import type { NativeModelOptions } from "./types.ts";
@@ -18,6 +17,14 @@ export function stripJsonNoise(source: string): string {
 export function trimOrFallback(value: string | undefined, fallback: string): string {
 	const trimmed = value?.trim();
 	return trimmed ? trimmed : fallback;
+}
+
+export function getModelFullId(providerId: string, modelId: string): string {
+	return `${providerId}/${modelId}`;
+}
+
+export function getErrorCode(error: unknown): string | undefined {
+	return error instanceof Error && "code" in error ? String(error.code) : undefined;
 }
 
 export function formatUnknownError(error: unknown): string {

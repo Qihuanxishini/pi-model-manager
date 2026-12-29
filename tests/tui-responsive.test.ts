@@ -4,6 +4,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import {
 	formatModelListHeader,
 	formatModelListRow,
+	formatModelSummaryLine,
 	formatProviderListRow,
 	formatHeaderProfileListRow,
 	plainTerminalText,
@@ -50,6 +51,35 @@ test("Model 表格在 60/80/100 列保留 ID、输入、Thinking 并逐步增加
 	assert.match(formatModelListHeader(provider, 80), /输出/);
 	assert.match(formatModelListHeader(provider, 93), /显示名/);
 	assert.match(formatModelListHeader(provider, 93), /Fast/);
+});
+
+test("混合协议表格按整表决定 Fast 列，按模型实际协议显示档位和摘要", () => {
+	const responses = { ...model, api: "openai-responses" };
+	const claude = { ...model, id: "claude", api: "anthropic-messages" };
+	const mixed: StoredProvider = { ...provider, api: "anthropic-messages", models: [claude, responses] };
+	const header = formatModelListHeader(mixed).slice(2);
+	assert.match(header, /Fast$/);
+	const fast = formatModelListRow(mixed, responses);
+	const other = formatModelListRow(mixed, claude);
+	assert.match(fast, /Fast$/);
+	assert.match(other, /—$/);
+	assert.equal(visibleWidth(fast.slice(0, -4)), visibleWidth(other.slice(0, -1)));
+	assert.match(formatModelSummaryLine(mixed, responses), / · Fast$/);
+	assert.doesNotMatch(formatModelSummaryLine(mixed, claude), /Fast|标准/);
+	assert.doesNotMatch(formatModelListHeader({ ...provider, models: [claude] }), /Fast/);
+	assert.match(formatModelListRow(provider, { ...model, openAIServiceTier: "ultrafast" }), /Ultrafast$/);
+});
+
+test("未接管或显式指定其它原生协议时，列表和摘要均不显示 Fast 档位", () => {
+	const responses = { ...model, api: "openai-responses" };
+	for (const entry of [
+		{ ...provider, managed: false, api: "anthropic-messages" as const, models: [responses] },
+		{ ...provider, models: [{ ...model, api: "google-vertex" }] },
+	]) {
+		assert.doesNotMatch(formatModelListHeader(entry), /Fast/);
+		assert.doesNotMatch(formatModelListRow(entry, entry.models[0]!), /Fast|标准/);
+		assert.doesNotMatch(formatModelSummaryLine(entry, entry.models[0]!), /Fast|标准/);
+	}
 });
 
 test("外部配置的终端控制字符在着色与列宽计算之前移除", () => {

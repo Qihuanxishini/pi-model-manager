@@ -32,6 +32,7 @@
     "models-json-manager.ts",
     "models-json-sync.ts",
     "provider-registrar.ts",
+    "model-api.ts",
     "model-request-headers.ts",
     "provider-transport.ts",
     "local-proxy-service.ts",

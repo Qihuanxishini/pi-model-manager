@@ -9,10 +9,10 @@ import type {
 	ExtensionContext,
 	TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
-import { isObjectRecord } from "./common.ts";
+import { getModelFullId, isObjectRecord } from "./common.ts";
 import { t, type MessageKey } from "./i18n.ts";
 import { readCachedState } from "./state-cache.ts";
-import type { StateDocument } from "./types.ts";
+import { resolveManagedRequest, type ManagedRequestContext } from "./state-document.ts";
 
 const RECOVERY_ENTRY_TYPE = "pi-model-manager:responses-state-recovery";
 
@@ -39,14 +39,9 @@ function scopeFor(model: ActiveModel): string {
 	return digest([model.provider, model.id, model.baseUrl]);
 }
 
-function enabledModel(ctx: ExtensionContext, state: StateDocument): ActiveModel | undefined {
-	const model = ctx.model;
-	if (model?.api !== "openai-responses") return undefined;
-	const provider = state.providers[model.provider];
-	const storedModel = provider?.models.find((candidate) => candidate.id === model.id);
-	if (!provider?.managed || !provider.openAIResponsesAutoRecoveryEnabled
-		|| !storedModel || (storedModel.api ?? provider.api) !== model.api) return undefined;
-	return model;
+function enabledModel(ctx: ExtensionContext, request: ManagedRequestContext | undefined): ActiveModel | undefined {
+	return ctx.model?.api === "openai-responses" && request?.provider.openAIResponsesAutoRecoveryEnabled
+		? ctx.model : undefined;
 }
 
 function isReplayState(value: unknown): value is ReplayState {
@@ -116,7 +111,7 @@ function isRecoverableError(message: string): boolean {
 }
 
 function notify(ctx: ExtensionContext, key: MessageKey, snapshot: RequestSnapshot, warning = false): void {
-	if (ctx.hasUI) ctx.ui.notify(`[pi-model-manager] ${t(key, { model: `${snapshot.provider}/${snapshot.model}` })}`, warning ? "warning" : "info");
+	if (ctx.hasUI) ctx.ui.notify(`[pi-model-manager] ${t(key, { model: getModelFullId(snapshot.provider, snapshot.model) })}`, warning ? "warning" : "info");
 }
 
 export function createOpenAIResponsesRecovery() {
@@ -133,10 +128,9 @@ export function createOpenAIResponsesRecovery() {
 			lastRequest = undefined;
 		},
 
-		transform(payload: unknown, ctx: ExtensionContext, state: StateDocument): unknown | undefined {
-			const model = enabledModel(ctx, state);
-			if (!model || !isObjectRecord(payload) || payload.model !== model.id || payload.store === true
-				|| !Array.isArray(payload.input)) return undefined;
+		transform(payload: Record<string, unknown>, ctx: ExtensionContext, request: ManagedRequestContext): Record<string, unknown> | undefined {
+			const model = enabledModel(ctx, request);
+			if (!model || payload.store === true || !Array.isArray(payload.input)) return undefined;
 			// [喵喵喵]: 服务端引用、压缩项及未知资源项的 ID 可能不可省略，不对这些请求自动剥离重放。
 			if (!payload.input.every(canReplayItem)) return undefined;
 			const scope = scopeFor(model);
@@ -151,7 +145,7 @@ export function createOpenAIResponsesRecovery() {
 		async recover(event: AgentBeforeSettleEvent, ctx: ExtensionContext): Promise<BoundaryResult | undefined> {
 			if (!lastRequest || event.outcome !== "error") return undefined;
 			const snapshot = lastRequest;
-			const model = enabledModel(ctx, await readCachedState());
+			const model = enabledModel(ctx, resolveManagedRequest(await readCachedState(), ctx.model));
 			if (!model || scopeFor(model) !== snapshot.state.scope || ctx.sessionManager.getSessionId() !== snapshot.sessionId) return undefined;
 			const failedEntry = event.context.contextEntries.findLast((entry) =>
 				entry.messages.some((message) => message.role === "assistant"));

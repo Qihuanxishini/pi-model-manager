@@ -1,9 +1,15 @@
 import { parseStringRecordJson } from "../common.ts";
 import { t } from "../i18n.ts";
+import { ANTIGRAVITY_CLI_CLIENT_HEADERS, CLAUDE_CODE_CLIENT_HEADERS, CODEX_CLI_CLIENT_HEADERS } from "../presets/builtin-client-headers.ts";
 import { validateRequestHeaders } from "../state-document.ts";
 import type { RequestHeaderProfileDraft } from "../types.ts";
 import { ui, type WorkbenchRow } from "./workbench-types.ts";
 
+export const BUILTIN_HEADERS = {
+	"claude-code": CLAUDE_CODE_CLIENT_HEADERS,
+	"codex-cli": CODEX_CLI_CLIENT_HEADERS,
+	"antigravity-cli": ANTIGRAVITY_CLI_CLIENT_HEADERS,
+};
 export const NEW_HEADER_ROW = "header:new";
 const rowId = (name: string) => `header:field:${name}`;
 

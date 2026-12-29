@@ -1,4 +1,4 @@
-export const SUPPORTED_UI_LANGUAGES = ["zh-CN", "en"] as const;
+const SUPPORTED_UI_LANGUAGES = ["zh-CN", "en"] as const;
 
 export type UiLanguage = (typeof SUPPORTED_UI_LANGUAGES)[number];
 
@@ -20,21 +20,12 @@ const ENGLISH_MESSAGES = {
 	"模型列表请求被限流，请稍后重试": "The model list request was rate-limited; try again later",
 	"模型列表上游服务异常": "The upstream model list service failed",
 	"模型列表请求失败": "The model list request failed",
-	"语言 / Language": "Language",
-	"简体中文": "Simplified Chinese",
-	"English": "English",
 	"读取语言设置失败，已使用简体中文：{error}": "Failed to load the language setting; using Simplified Chinese: {error}",
 	"语言设置根节点必须是对象": "The language settings root must be an object",
 	"不支持的语言设置版本：{version}": "Unsupported language settings version: {version}",
 	"不支持的界面语言：{language}": "Unsupported interface language: {language}",
 
-	"清空搜索": "Clear search",
-	"搜索": "Search",
-	"暂无条目": "No entries",
-	"选择": "Select",
-	"返回": "Back",
 	"进入": "Open",
-	"编辑": "Edit",
 
 	"<未填写>": "<not set>",
 	"<空>": "<empty>",
@@ -127,7 +118,6 @@ const ENGLISH_MESSAGES = {
 	"Anthropic Messages · Claude / Claude Code 兼容": "Anthropic Messages · Claude / Claude Code compatibility",
 	"Google Gemini · Gemini 原生 API": "Google Gemini · native Gemini API",
 
-	"请确认改动": "Confirm changes",
 	"保存失败：{error}": "Save failed: {error}",
 	"删除接入点配置": "Delete provider config",
 	"连同删除其下全部 {count} 个模型，连接与认证配置一并移除。": "Deletes all models ({count}) along with connection and auth settings.",
@@ -324,7 +314,7 @@ const ENGLISH_MESSAGES = {
 } as const;
 
 export type MessageKey = keyof typeof ENGLISH_MESSAGES;
-export type TranslationValues = Readonly<Record<string, string | number>>;
+type TranslationValues = Readonly<Record<string, string | number>>;
 
 let currentLanguage: UiLanguage = DEFAULT_UI_LANGUAGE;
 

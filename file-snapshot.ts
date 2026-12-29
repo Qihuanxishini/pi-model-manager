@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
+import { getErrorCode } from "./common.ts";
 import { t } from "./i18n.ts";
 
 export interface FileSignature {
@@ -12,17 +13,12 @@ export interface FileSignature {
 	ino: number;
 }
 
-export interface StableTextFileSnapshot {
+interface StableTextFileSnapshot {
 	source: string | undefined;
-	signature: FileSignature;
 	contentHash: string;
 }
 
 const MISSING_FILE_SIGNATURE: FileSignature = { exists: false, mtimeMs: 0, ctimeMs: 0, size: -1, ino: 0 };
-
-function isNotFound(error: unknown): boolean {
-	return error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT";
-}
 
 export function hashTextContent(source: string | undefined): string {
 	const hash = createHash("sha256");
@@ -36,7 +32,7 @@ export async function readFileSignature(path: string): Promise<FileSignature> {
 		const stats = await stat(path);
 		return { exists: true, mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs, size: stats.size, ino: stats.ino };
 	} catch (error) {
-		if (isNotFound(error)) return MISSING_FILE_SIGNATURE;
+		if (getErrorCode(error) === "ENOENT") return MISSING_FILE_SIGNATURE;
 		throw error;
 	}
 }
@@ -49,14 +45,14 @@ export function sameFileSignature(left: FileSignature, right: FileSignature): bo
 		&& left.ino === right.ino;
 }
 
-/** 文件在读取窗口内变化时重试，避免把旧内容和新签名组合成同一个 snapshot。 */
+/** 读取窗口内文件签名变化时重试，避免返回不稳定的内容。 */
 export async function readStableTextFileSnapshot(path: string): Promise<StableTextFileSnapshot> {
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const before = await readFileSignature(path);
 		if (!before.exists) {
 			const after = await readFileSignature(path);
 			if (sameFileSignature(before, after)) {
-				return { source: undefined, signature: after, contentHash: hashTextContent(undefined) };
+				return { source: undefined, contentHash: hashTextContent(undefined) };
 			}
 			continue;
 		}
@@ -65,12 +61,12 @@ export async function readStableTextFileSnapshot(path: string): Promise<StableTe
 		try {
 			source = await readFile(path, "utf8");
 		} catch (error) {
-			if (isNotFound(error)) continue;
+			if (getErrorCode(error) === "ENOENT") continue;
 			throw error;
 		}
 		const after = await readFileSignature(path);
 		if (sameFileSignature(before, after)) {
-			return { source, signature: after, contentHash: hashTextContent(source) };
+			return { source, contentHash: hashTextContent(source) };
 		}
 	}
 	throw new Error(t("{path} 在读取期间持续变化；请停止其它写入后重试。", { path }));

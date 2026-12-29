@@ -27,13 +27,9 @@ export function resetClaudeCodeMetadataSession(): void {
 	currentClaudeCodeUserId = createClaudeCodeUserId();
 }
 
-function isPayloadRecord(payload: unknown): payload is PayloadRecord {
-	return isObjectRecord(payload);
-}
-
 /** 从实际 payload 的身份信息提取可安全放入请求头的会话 UUID。 */
 export function getClaudeCodeSessionId(payload: unknown): string | undefined {
-	if (!isPayloadRecord(payload) || !isObjectRecord(payload.metadata)) return undefined;
+	if (!isObjectRecord(payload) || !isObjectRecord(payload.metadata)) return undefined;
 	if (typeof payload.metadata.user_id !== "string") return undefined;
 	try {
 		const identity: unknown = JSON.parse(payload.metadata.user_id);
@@ -52,7 +48,7 @@ export function injectClaudeCodeMetadata(
 	state: StateDocument,
 ): PayloadRecord | undefined {
 	if (!model || model.api !== "anthropic-messages") return undefined;
-	if (!isPayloadRecord(payload)) return undefined;
+	if (!isObjectRecord(payload)) return undefined;
 	if (payload.model !== model.id) return undefined;
 
 	const provider = state.providers[model.provider];

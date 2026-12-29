@@ -1,7 +1,7 @@
 // Pi 内置模型目录与隔离运行时。
 
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { ApiKind } from "./types.ts";
+import { isApiKind, type ApiKind } from "./model-api.ts";
 
 interface BuiltinProviderDefaults {
 	api?: ApiKind;
@@ -18,13 +18,6 @@ interface BuiltinCatalog {
 	models: readonly BuiltinCatalogModel[];
 	providerIds: ReadonlySet<string>;
 }
-
-const SUPPORTED_API_KINDS = new Set<ApiKind>([
-	"openai-completions",
-	"openai-responses",
-	"anthropic-messages",
-	"google-generative-ai",
-]);
 
 const emptyCredentialStore = {
 	async read() { return undefined; },
@@ -62,12 +55,6 @@ export async function isBuiltinProviderId(providerId: string): Promise<boolean> 
 	return (await getBuiltinProviderIds()).has(providerId);
 }
 
-function asSupportedApiKind(value: string | undefined): ApiKind | undefined {
-	return value && SUPPORTED_API_KINDS.has(value as ApiKind)
-		? (value as ApiKind)
-		: undefined;
-}
-
 export async function getBuiltinProviderDefaults(
 	providerId: string,
 ): Promise<BuiltinProviderDefaults | undefined> {
@@ -77,7 +64,7 @@ export async function getBuiltinProviderDefaults(
 	if (!firstModel) return undefined;
 
 	return {
-		api: asSupportedApiKind(firstModel.api),
+		api: isApiKind(firstModel.api) ? firstModel.api : undefined,
 		baseUrl: firstModel.baseUrl,
 	};
 }

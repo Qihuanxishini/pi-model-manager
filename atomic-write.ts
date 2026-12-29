@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { formatUnknownError, getErrorCode } from "./common.ts";
 import { t } from "./i18n.ts";
 
 const REPLACE_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800] as const;
@@ -16,19 +17,9 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function getErrorCode(error: unknown): string | undefined {
-	return error instanceof Error && "code" in error
-		? String((error as NodeJS.ErrnoException).code)
-		: undefined;
-}
-
 function isTransientReplaceError(error: unknown): boolean {
 	const code = getErrorCode(error);
 	return code !== undefined && TRANSIENT_REPLACE_ERROR_CODES.has(code);
-}
-
-function formatError(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 async function removeTempFile(path: string): Promise<void> {
@@ -71,7 +62,7 @@ export async function atomicWriteText(targetPath: string, content: string, mode?
 	} catch (error) {
 		if (!tempHasCompleteContent) await removeTempFile(tempPath);
 		throw new Error(tempHasCompleteContent
-			? t("写入 {targetPath} 失败；完整内容已保留在临时文件：{tempPath}：{error}", { targetPath, tempPath, error: formatError(error) })
-			: t("写入 {targetPath} 失败：{error}", { targetPath, error: formatError(error) }));
+			? t("写入 {targetPath} 失败；完整内容已保留在临时文件：{tempPath}：{error}", { targetPath, tempPath, error: formatUnknownError(error) })
+			: t("写入 {targetPath} 失败：{error}", { targetPath, error: formatUnknownError(error) }));
 	}
 }

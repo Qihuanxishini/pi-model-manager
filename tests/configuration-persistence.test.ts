@@ -365,6 +365,30 @@ test("内置 Codex 只在运行时派生，保存保留显式头且不复制接�
 	assert.equal(disabled[2].headers.version, explicitVersion);
 });
 
+test("同名原生接入没有接管标记时，不继承旧 Fast 档位，重新接管也不恢复", async () => {
+	const { createModelDraftFromStoredModel, createProviderDraftFromStored, upsertProviderInDocument, validateModelDraft } = await import("../state-document.ts");
+	await writeFile(MODELS_JSON_PATH, jsonSource({ providers: { reused: {
+		api: "anthropic-messages", baseUrl: "https://fixture.test", models: [{ id: "m", api: "openai-responses" }],
+	} } }));
+	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: ["reused"], models: { "reused/m": { openAIServiceTier: "ultrafast" } } }));
+	const state = await readState();
+	const provider = state.providers.reused!;
+	assert.equal(provider.managed, false);
+	assert.equal(provider.models[0]!.openAIServiceTier, undefined);
+	const draft = createModelDraftFromStoredModel("reused", provider, provider.models[0]!);
+	draft.modelName = "Renamed";
+	assert.deepEqual(validateModelDraft(draft, state, "m"), []);
+
+	const connection = createProviderDraftFromStored("reused", provider);
+	await persistManagedConfiguration({ modelRegistry } as any, (latest) => ({
+		document: upsertProviderInDocument(latest, "reused", connection), changedProviderIds: ["reused"], removedProviderIds: [],
+	}));
+	const reloaded = (await readState()).providers.reused!;
+	assert.equal(reloaded.managed, true);
+	assert.equal(reloaded.models[0]!.api, "openai-responses");
+	assert.equal(reloaded.models[0]!.openAIServiceTier, undefined);
+});
+
 test("定点保存保留自定义头来源和用户显式头，更新方案不遗留旧值", async () => {
 	const oldHeaders = { "x-client": "old", "x-retired": "remove" };
 	const models = [

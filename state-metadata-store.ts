@@ -2,8 +2,8 @@
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
-import { cloneJson, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
-import { readStableTextFileSnapshot, type FileSignature } from "./file-snapshot.ts";
+import { cloneJson, getModelFullId, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
+import { readStableTextFileSnapshot } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
 import { validateRotation } from "./session-rotation-settings.ts";
 import { getGeneratedCustomHeaders } from "./model-request-headers.ts";
@@ -62,7 +62,6 @@ interface HeaderSnapshotSource {
 export interface MetadataStateSnapshot {
 	metadata: MetadataDocument;
 	source: string | undefined;
-	signature: FileSignature;
 	contentHash: string;
 }
 
@@ -235,7 +234,7 @@ export function buildMetadataState(state: StateDocument, source?: HeaderSnapshot
 		if (Object.keys(providerMetadata).length > 0) metadata.providers[providerId] = providerMetadata;
 		const persistedModels = new Map(source?.models.providers[providerId]?.models?.filter(isChatModelEntry).map((model) => [model.id, model]));
 		for (const model of provider.models) {
-			const fullId = `${providerId}/${model.id}`;
+			const fullId = getModelFullId(providerId, model.id);
 			const modelMetadata = extractModelMetadata(model, provider, state);
 			if (provider.clientHeaderProfile === "custom" && source && !source.isModelRewritten(providerId, model.id)) {
 				// [喵喵喵]: 定点保存不得用新画像重算未改写模型的来源；无记录时仅认领当前画像的同值字段。

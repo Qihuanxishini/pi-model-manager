@@ -68,6 +68,39 @@ test("共享改写入口对未管理模型保持原样，受管理模型保留 i
 	assert.equal(typeof anthropic.metadata.user_id, "string");
 });
 
+test("显式指定的其它原生协议不继承 Responses 增强，省略协议仍按接入推荐", async () => {
+	const { readState } = await import("../state-store.ts");
+	const { buildModelFromDraft, createModelDraftFromStoredModel } = await import("../state-document.ts");
+	const { modelFields } = await import("../tui/workbench-fields.ts");
+	await mkdir(STATE_DIR, { recursive: true });
+	await writeFile(MODELS_JSON_PATH, JSON.stringify({ providers: { gateway: {
+		api: "openai-responses", baseUrl: "https://gw.test/v1", piModelManager: { managed: true },
+		models: [{ id: "vertex", api: "google-vertex", headers: { "x-native": "keep" } }, { id: "responses" }],
+	} } }));
+	await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: ["gateway"], models: { "gateway/vertex": { openAIServiceTier: "priority" } } }));
+	invalidateStateCache();
+	const pipeline = createRequestPipeline();
+	const ctx = context("vertex", "google-vertex");
+	const headers = { "x-native": "keep", "user-agent": null };
+	await pipeline.transformHeaders(headers, ctx);
+	assert.deepEqual(headers, { "x-native": "keep", "user-agent": null });
+	assert.equal(await pipeline.transform({ ...prompt(), model: "vertex" }, ctx), undefined);
+	const inherited: Record<string, string | null> = {};
+	await pipeline.transformHeaders(inherited, context("responses", "openai-responses"));
+	assert.ok(inherited["user-agent"]);
+
+	const provider = (await readState()).providers.gateway!;
+	const vertex = provider.models[0]!;
+	assert.equal(vertex.openAIServiceTier, undefined);
+	assert.deepEqual(buildModelRequestHeaders(provider, vertex, {}), { "x-native": "keep" });
+	const draft = createModelDraftFromStoredModel("gateway", provider, vertex);
+	assert.equal(draft.api, "google-vertex");
+	assert.ok(!modelFields(draft, async () => {}).some((row) => row.id === "openAIServiceTier"));
+	const saved = buildModelFromDraft(vertex, { ...draft, openAIServiceTier: "priority" });
+	assert.equal(saved.api, "google-vertex");
+	assert.equal(saved.openAIServiceTier, undefined);
+});
+
 test("无法安全提取的首条系统内容保留原 payload", async () => {
 	await seed(true);
 	const payload = { model: "responses", service_tier: "auto", input: [{ role: "developer", content: [{ type: "input_image", image_url: "local-fixture" }] }] };

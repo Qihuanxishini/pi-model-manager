@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { minimatch } from "minimatch";
 import { atomicWriteText } from "./atomic-write.ts";
-import { cloneJson, copyNativeModelOptions, formatUnknownError, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
+import { cloneJson, copyNativeModelOptions, formatUnknownError, getModelFullId, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
 import { withConfigurationLock } from "./configuration-lock.ts";
 import { readStableTextFileSnapshot } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
@@ -43,12 +43,12 @@ import type {
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-export interface NativeModelVerification {
+interface NativeModelVerification {
 	ok: boolean;
 	warnings: string[];
 }
 
-export interface EnabledModelUpdate {
+interface EnabledModelUpdate {
 	mode: "all-enabled" | "updated" | "unchanged";
 	scope?: "global" | "project";
 }
@@ -207,7 +207,7 @@ export function buildModelsDocumentWithSynchronizedModel(
 	const provider = document.providers[providerId];
 	if (!provider) throw new Error(t("接入不存在：{providerId}", { providerId }));
 	const model = provider.models.find((candidate) => candidate.id === modelId);
-	if (!model) throw new Error(t("模型不存在：{fullId}", { fullId: `${providerId}/${modelId}` }));
+	if (!model) throw new Error(t("模型不存在：{fullId}", { fullId: getModelFullId(providerId, modelId) }));
 	const sourceProvider = sourceDocument.providers[providerId];
 	const sourceModel = sourceProvider?.models?.find(
 		(candidate) => isChatModelEntry(candidate) && (candidate.id === modelId || candidate.id === replacedModelId),

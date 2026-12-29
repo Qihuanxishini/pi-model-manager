@@ -1,4 +1,5 @@
 import { t } from "../i18n.ts";
+import { supportsFastMode } from "../model-api.ts";
 import { switchProviderDraftApiPreset } from "../presets/providers.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
 import { resolveProviderDraftBaseUrl, validateRequestBaseUrl } from "../runtime-base-url.ts";
@@ -126,7 +127,7 @@ export function modelFields(draft: ModelDraft, discover: () => Promise<void>): W
 		{ id: "legacy", label: t("关闭 · Legacy"), description: t("关闭：旧版接口，发送 thinking.type=enabled 和 budget_tokens") },
 		{ id: "adaptive", label: t("开启 · 新版协议"), description: t("开启：新版模型，发送 thinking.type=adaptive 和 output_config.effort") },
 	], (value) => { draft.anthropicThinkingProtocol = value; }));
-	if (draft.providerManaged && draft.api === "openai-responses") rows.push(select("openAIServiceTier", "Fast mode", draft.openAIServiceTier ?? "default", [
+	if (supportsFastMode(draft.providerManaged, draft.api)) rows.push(select("openAIServiceTier", "Fast mode", draft.openAIServiceTier ?? "default", [
 		{ id: "default", label: ui("标准", "Standard"), description: t("标准 — 不发送 service_tier") },
 		{ id: "priority", label: "Fast", description: t("Fast — service_tier=priority，可能产生额外费用") },
 		{ id: "ultrafast", label: "Ultrafast", description: t("Ultrafast — service_tier=ultrafast，需上游支持且可能产生额外费用") },

@@ -20,7 +20,7 @@ interface AffectedRef {
 	modelId?: string;
 }
 
-export interface RescueOptions {
+interface RescueOptions {
 	reason: string;
 	preferred?: { providerId: string; modelId: string };
 }

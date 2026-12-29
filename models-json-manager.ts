@@ -7,8 +7,8 @@
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
-import { cloneJson, isObjectRecord, stripJsonNoise } from "./common.ts";
-import { readStableTextFileSnapshot, type FileSignature } from "./file-snapshot.ts";
+import { cloneJson, getModelFullId, isObjectRecord, stripJsonNoise } from "./common.ts";
+import { readStableTextFileSnapshot } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
 import type { NativeModelOptions, TokenCost } from "./types.ts";
 
@@ -73,7 +73,6 @@ export function markProviderEntryAsPluginManaged(entry: ModelsJsonProviderEntry)
 export interface ModelsJsonSnapshot {
 	document: ModelsJsonDocument;
 	source: string | undefined;
-	signature: FileSignature;
 	contentHash: string;
 }
 
@@ -99,9 +98,7 @@ export async function readModelsJsonSnapshot(): Promise<ModelsJsonSnapshot> {
 	const snapshot = await readStableTextFileSnapshot(MODELS_JSON_PATH);
 	return {
 		document: snapshot.source === undefined ? createEmpty() : parseModelsJson(snapshot.source),
-		source: snapshot.source,
-		signature: snapshot.signature,
-		contentHash: snapshot.contentHash,
+		...snapshot,
 	};
 }
 export function getModelsJsonPath(): string {
@@ -175,9 +172,9 @@ export function renameModelInDoc(
 	if (!provider) throw new Error(t("models.json 中不存在接入：{providerId}", { providerId }));
 	const models = (provider.models ?? []).filter(isChatModelEntry);
 	const source = models.find((model) => model.id === oldModelId);
-	if (!source) throw new Error(t("models.json 中不存在待重命名模型：{fullId}", { fullId: `${providerId}/${oldModelId}` }));
+	if (!source) throw new Error(t("models.json 中不存在待重命名模型：{fullId}", { fullId: getModelFullId(providerId, oldModelId) }));
 	if (models.some((model) => model.id === newModelId)) {
-		throw new Error(t("models.json 中已存在模型：{fullId}", { fullId: `${providerId}/${newModelId}` }));
+		throw new Error(t("models.json 中已存在模型：{fullId}", { fullId: getModelFullId(providerId, newModelId) }));
 	}
 	if (provider.modelOverrides && Object.hasOwn(provider.modelOverrides, newModelId)) {
 		throw new Error(t("模型覆盖配置已存在：{modelId}。请更换 ID 或检查 models.json 的 modelOverrides。", { modelId: newModelId }));
