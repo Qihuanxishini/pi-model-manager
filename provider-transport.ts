@@ -177,11 +177,20 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 			// [喵喵喵]: 只记实际发送次数；会话 ID、缓存键和上下文都由 Pi 自身管理。
 			attempt = await beginRotation(turn, native.id, rule, options.signal);
 			options.signal?.throwIfAborted();
+			const budget = turn.budget;
+			if (budget) {
+				const remaining = budget.limit - budget.total;
+				if (remaining <= 0) throw new Error(t("网关请求已达上限 {limit}，请新建会话。", { limit: budget.limit }));
+				if (options.maxRetries !== undefined) options = { ...options, maxRetries: Math.min(options.maxRetries, remaining - 1) };
+			}
 			return run(() => {
-				const current = attempt;
-				if (!current) return;
+				if (!attempt) throw new Error(t("请求已结束"));
+				if (budget) {
+					if (!attempt.recordRequest()) throw new Error(t("网关请求已达上限 {limit}，请新建会话。", { limit: budget.limit }));
+					return;
+				}
 				try {
-					current.recordRequest();
+					attempt.recordRequest();
 				} catch (error) {
 					process.emitWarning(t("保存交接进度失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager");
 				}

@@ -42,11 +42,21 @@ function rotationFields(draft: ProviderDraft): WorkbenchRow[] {
 		const row = text(`sessionRotation.${key}`, label, String(rule[key]), (value) => {
 			if (!/^\d+$/.test(value) || !validRotationCount(Number(value))) throw new Error(t("请输入 1～999999 之间的整数"));
 			rule[key] = Number(value);
-		}, t("按主会话实际发出的请求计数，失败和重试也算。等工具结束；任务完成或需要你确认时不切换。"));
+		}, t("普通请求含失败和重试。达标后等工具结束；已答完时先备摘要，等下一条普通文本再切换。"));
 		return { ...row, value: t("{count} 次", { count: rule[key] }) };
 	}
 	if (rule.mode === "fixed") rows.push(count("interval", t("交接阈值")));
 	if (rule.mode === "random") rows.push(count("min", t("最少请求次数")), count("max", t("最多请求次数")));
+	if (rule.mode !== "off") {
+		const row = text("sessionRotation.requestLimit", t("网关请求上限"), String(rule.requestLimit ?? ""), (value) => {
+			if (!value) delete rule.requestLimit;
+			else {
+				if (!/^\d+$/.test(value) || !validRotationCount(Number(value))) throw new Error(t("请输入 1～999999 之间的整数"));
+				rule.requestLimit = Number(value);
+			}
+		}, t("留空关闭。累计含摘要和重试；剩余 5 次时警告并优先交接。"));
+		rows.push({ ...row, value: rule.requestLimit ? t("{count} 次", { count: rule.requestLimit }) : t("关闭") });
+	}
 	return rows;
 }
 

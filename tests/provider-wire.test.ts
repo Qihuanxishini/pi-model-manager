@@ -402,7 +402,7 @@ test("真实 Pi：Responses 主请求计入未完成、重试与失败，到达�
 		const index = ids.length;
 		ids.push(body.prompt_cache_key);
 		for (const name of ["session-id", "thread-id", "x-client-request-id"]) assert.equal(request.headers.get(name), body.prompt_cache_key);
-		if (index === 1) return new Response("busy", { status: 503, headers: { "retry-after-ms": "1" } });
+		if (index === 1 || index === 5) return new Response("busy", { status: 503, headers: { "retry-after-ms": "1" } });
 		if (index === 4) return new Response(JSON.stringify({ error: { message: "bad request", type: "invalid_request_error" } }), { status: 400, headers: { "content-type": "application/json" } });
 		const data = index === 0 ? 'data: {"type":"response.incomplete","response":{"output":[]}}\n\n' : sse(config.api);
 		return new Response(data, { headers: { "content-type": "text/event-stream" } });
@@ -432,6 +432,12 @@ test("真实 Pi：Responses 主请求计入未完成、重试与失败，到达�
 		assert.equal(ids[4], ids[3]);
 		assert.equal(readRotationProgress(sessionId)[0]?.used, 5);
 		assert.equal(readRotationProgress(sessionId)[0]?.total, 5);
+		await reconcileProvider(pi, id, { ...config, sessionRotation: { mode: "fixed", interval: 3, requestLimit: 6 } });
+		assert.equal((await send()).stopReason, "error", "最后一次请求返回 503，不应再重试");
+		assert.equal((await send()).stopReason, "error");
+		assert.equal(ids.length, 6, "只改上限不清零，也不发超额请求");
+		assert.equal(readRotationProgress(sessionId)[0]?.total, 6);
+		assert.equal(options.maxRetries, 1);
 	} finally {
 		globalThis.fetch = originalFetch;
 		unregisterManagedProvider(pi, id);

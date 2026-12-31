@@ -23,6 +23,6 @@ test("bash 观察状态只消费新叶子的 bashExecution 记录", () => {
 	assert.equal(completed, undefined);
 });
 
-test("未落盘的 bash 观察状态可被超时路径丢弃，不会由 helper 自动复活", () => {
+test("没有运行中的手动命令时，历史记录不会重新触发等待", () => {
 	assert.equal(advanceBashObservation(undefined, [], "leaf-next"), undefined);
 });

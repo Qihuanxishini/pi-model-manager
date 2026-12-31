@@ -320,7 +320,10 @@ export function getProviderChangeWarnings(
 		&& getOpenAIChatCompatibilityMode(current.compat) !== (draft.openAIChatCompatibilityMode ?? "standard")) {
 		changes.push(t("协议兼容"));
 	}
-	if (rotationKey(current.sessionRotation) !== rotationKey(rotationFromDraft(draft))) changes.push(t("自动会话交接"));
+	const rotation = rotationFromDraft(draft);
+	if (rotationKey(current.sessionRotation) !== rotationKey(rotation) || current.sessionRotation?.requestLimit !== rotation?.requestLimit) {
+		changes.push(t("自动会话交接"));
+	}
 	if ((current.clientHeaderProfile ?? "recommended") !== draft.clientHeaderProfile
 		|| (current.requestHeaderProfileId ?? "") !== (draft.requestHeaderProfileId ?? ""))
 		changes.push(t("请求头"));

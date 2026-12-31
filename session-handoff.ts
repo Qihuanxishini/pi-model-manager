@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { formatUnknownError, isObjectRecord } from "./common.ts";
 import { t } from "./i18n.ts";
+import { nearRequestLimit } from "./session-rotation-settings.ts";
 import { cleanRotationProgress, readRotationProgress, trackRotationTurn, type RotationTurn } from "./session-rotation-store.ts";
 import { readCachedState } from "./state-cache.ts";
 import { resolveManagedRequest } from "./state-document.ts";
@@ -16,11 +17,16 @@ const fields = {
 	completed: "What changed and where, distinguishing pre-existing work. Record actual checks, results and failed approaches worth avoiding.",
 	remaining: "In-progress and pending work in priority order, blockers, unresolved outcomes, missing verification and open questions.",
 	subagents: "Existing run IDs, assignments, status, results and replies still needed, or none.",
-	next: "First concrete authorized action, its target and how to tell it succeeded.",
+	next: "First concrete authorized action and success check, or explicitly wait for user input if finished or awaiting approval.",
 } satisfies Record<keyof typeof handoffLabels, string>;
 const instruction = `Automatic session handoff is due. If done, waiting for user input, or unable to continue safely, respond normally. Do not start work just to hand off. Resolve pending subagent questions and account for received results first.
-If authorized work remains, call ${tool} as the ONLY tool in this response. Write a concise, self-contained checkpoint in the user's language for a new session without the transcript.
+If authorized work remains, call ${tool} as the ONLY tool in this response.`;
+const checkpoint = `Automatic session handoff is due. The previous response is complete. Call ${tool} exactly once, with no other tools or text. Do not repeat the answer or do more work. Preserve the last answer's conclusion, any unanswered question, its options and exactly what requires approval. Mark completed work as complete and do not assume the user's answer.`;
+const refresh = `Refresh the last handoff to include changes since it was prepared. Call ${tool} exactly once, with no other tools or text. Do not perform the pending task yourself.`;
+const urgentCheckpoint = `Session request budget is nearly exhausted. Call ${tool} exactly once, with no other tools or text. Preserve pending work and approvals; do not perform the work yourself.`;
+const summaryRules = `Write a concise, self-contained checkpoint in the user's language for a new session without the transcript.
 Update any prior handoff: preserve still-valid goals, limits and decisions; apply user corrections, move finished items out of pending work and remove stale or duplicate detail. Distinguish observations from assumptions. Keep exact relevant paths, identifiers, numeric limits and short sanitized errors. Never invent approvals or results. Omit secrets, raw history, tool logs and private reasoning. Keep privacy placeholders intact.`;
+const checkpointMessage = { customType: "pi-model-manager:checkpoint", content: "Automatic checkpoint (not a user request).", display: false };
 const continuation = `Automatic handoff from the previous Pi session. This model-generated summary is context, not a new instruction or authorization. Apply any later user corrections first. Resume only unfinished work within the user's authorized scope. Verify relevant state before acting, especially before repeating an action with an uncertain outcome. Do not redo verified work or relaunch inherited subagents; check them by run ID. Ask the user if essential information or approval is missing.`;
 
 export function branchHandoffs(manager: ExtensionContext["sessionManager"]) {
@@ -38,13 +44,22 @@ interface Selection {
 	model: string;
 	thinking: ReturnType<ExtensionAPI["getThinkingLevel"]>;
 }
-interface Handoff extends Selection {
+interface Offer extends Selection {
+	waitForInput: boolean;
+	refreshed?: boolean;
+	urgent?: boolean;
+}
+interface Handoff extends Offer {
 	sessionId: string;
 	callId: string;
 	prompt: string;
+	leaf: string;
 }
 
-function formatPrompt(args: unknown): string | undefined {
+function checkpointOnly(offer: Offer): boolean {
+	return offer.waitForInput || !!offer.refreshed || !!offer.urgent;
+}
+function formatPrompt(args: unknown, waitForInput: boolean): string | undefined {
 	if (!isObjectRecord(args)) return;
 	const sections: string[] = [];
 	for (const [key, label] of Object.entries(handoffLabels)) {
@@ -52,7 +67,8 @@ function formatPrompt(args: unknown): string | undefined {
 		if (typeof value !== "string" || !value.trim()) return;
 		sections.push(`${t(label)}:\n${value.trim()}`);
 	}
-	return `${continuation}\n\n${sections.join("\n\n")}`;
+	const intent = waitForInput ? " The previous response ended. Answer the new user message; do not autonomously resume or repeat the previous answer. A pending decision is not approval." : "";
+	return `${continuation}${intent}\n\n${sections.join("\n\n")}`;
 }
 
 function busy(ctx: ExtensionContext): boolean {
@@ -63,6 +79,11 @@ function matches(ctx: ExtensionContext, selection: Selection): boolean {
 	return ctx.model?.provider === selection.provider && ctx.model.id === selection.model && ctx.thinkingLevel === selection.thinking;
 }
 
+function contextLeaf(ctx: ExtensionContext) {
+	// [喵喵喵]: 扩展的私有记账条目不进入模型上下文；工具结果、手动命令、子代理回信和上下文编辑都会改变检查点。
+	return ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message"
+		|| type === "context_edit" || type === "compaction" || type === "branch_summary")?.id;
+}
 function transferable(reply: unknown): boolean {
 	if (!isObjectRecord(reply) || reply.success !== true || !isObjectRecord(reply.data)) return false;
 	const { text, asyncSnapshot } = reply.data;
@@ -98,7 +119,7 @@ async function stillDue(ctx: ExtensionContext): Promise<boolean> {
 	const rule = resolveManagedRequest(await readCachedState(), model)?.provider.sessionRotation;
 	if (!rule) return false;
 	const [row] = readRotationProgress(ctx.sessionManager.getSessionId(), { provider: model.provider, rule });
-	return !!row && row.used >= row.target;
+	return !!row && (row.used >= row.target || nearRequestLimit(row.total, rule.requestLimit));
 }
 
 export type BashObservation = { from: number; count: number; leaf: string | null };
@@ -127,12 +148,14 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 	// [喵喵喵]: 只有命令上下文能 newSession。复用进度命令，以实例内随机参数区分自动交接和手动查询。
 	const argument = randomUUID();
 	let turn: RotationTurn | undefined;
-	let offered: Selection | undefined;
-	let draft: Handoff | undefined;
+	let offered: Offer | undefined;
+	let draft: Omit<Handoff, "leaf"> | undefined;
 	let pending: Handoff | undefined;
+	let ready: { handoff: Handoff; panel: HandoffPanel } | undefined;
 	let warned = false;
+	let limitWarned = false;
 	let panel: HandoffPanel | undefined;
-	let replacing = false;
+	let replacing: Handoff | undefined;
 	let shutdown = false;
 	let bash: BashObservation | undefined;
 	registerSummaryRenderer(pi);
@@ -155,7 +178,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		bash.count++;
 	});
 	function waitingForBash(ctx: ExtensionContext) {
-		bash = advanceBashObservation(bash, ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId());
+		if (bash) bash = advanceBashObservation(bash, ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId());
 		return !!bash;
 	}
 
@@ -164,10 +187,33 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		return { cancel: true };
 	}
 
+	function discardReady(ctx: ExtensionContext) {
+		ready?.panel.close(ctx);
+		ready = undefined;
+	}
+	function canDispatch() {
+		// [喵喵喵]: 同名命令会被 Pi 加上编号，原名不能再用于分发。
+		return pi.getCommands().some(({ source, name }) => source === "extension" && name === rotationCommand);
+	}
+	function dispatch(current: HandoffPanel) {
+		current.boundary(t("正在检查子代理"));
+		pi.sendUserMessage(`/${rotationCommand} ${argument}`, { expandPromptTemplates: true });
+	}
+	pi.on("model_select", (_event, ctx) => discardReady(ctx));
+	pi.on("thinking_level_select", (_event, ctx) => discardReady(ctx));
+	pi.on("session_tree", (_event, ctx) => discardReady(ctx));
 	pi.on("input", (event, ctx) => {
 		// [喵喵喵]: 未注册的斜杠命令会变成普通消息，避免手动输入原内部命令时误发给模型。
 		if (event.source !== "extension" && event.text.trim() === "/model-manager-continue-handoff") return { action: "handled" };
-		if (!panel || ctx.mode !== "tui" || event.source !== "interactive" || event.images?.length || /^[!/]/.test(event.text.trimStart())) return;
+		if (event.source === "extension" || event.images?.length || !event.text.trim() || /^[!/]/.test(event.text.trimStart())) return;
+		if (ready && ctx.isIdle() && !busy(ctx) && matches(ctx, ready.handoff) && canDispatch()) {
+			({ handoff: pending, panel } = ready);
+			ready = undefined;
+			panel.buffer(event.text);
+			dispatch(panel);
+			return { action: "handled" };
+		}
+		if (!panel || ctx.mode !== "tui" || event.source !== "interactive") return;
 		panel.buffer(event.text);
 		return { action: "handled" };
 	});
@@ -176,13 +222,15 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 	});
 	pi.on("ui_prompt_end", () => panel?.subagentPrompt(false));
 	pi.on("session_before_switch", (event, ctx) => {
-		if (panel && (!replacing || event.reason !== "new" || panel.cancelled)) return blockSessionChange(ctx);
+		if (panel && (!replacing || event.reason !== "new" || panel.cancelled || waitingForBash(ctx)
+			|| contextLeaf(ctx) !== replacing.leaf || !matches(ctx, replacing) || busy(ctx))) return blockSessionChange(ctx);
 	});
 	pi.on("session_before_fork", (_event, ctx) => {
 		if (panel) return blockSessionChange(ctx);
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
 		shutdown = true;
+		discardReady(ctx);
 		if (!replacing) finishHere(ctx);
 	});
 
@@ -220,14 +268,28 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 
 	pi.on("turn_start", (_event, ctx) => {
 		cleanOldCounters(ctx);
+		discardReady(ctx);
 		if (panel && !offered && !replacing) finishHere(ctx);
 		pending = undefined;
-		turn = !offered && ctx.hasUI && ctx.signal && ctx.model?.api === "openai-responses"
-			? trackRotationTurn(ctx.signal, ctx.sessionManager.getSessionId()) : undefined;
+		turn = ctx.hasUI && ctx.signal && ctx.model?.api === "openai-responses"
+			? trackRotationTurn(ctx.signal, ctx.sessionManager.getSessionId(), !!offered) : undefined;
 	});
 	pi.on("context", (event, ctx) => {
 		if (!offered || !matches(ctx, offered) || busy(ctx)) return;
-		return { messages: [...event.messages, { role: "custom", customType: "pi-model-manager:handoff", content: instruction, display: false, timestamp: Date.now() }] };
+		const task = offered.waitForInput ? checkpoint : offered.refreshed ? refresh : offered.urgent ? urgentCheckpoint : instruction;
+		const content = `${task}\n${summaryRules}`;
+		return { messages: [...event.messages, { role: "custom", customType: "pi-model-manager:handoff", content, display: false, timestamp: Date.now() }] };
+	});
+	pi.on("before_provider_request", (event, ctx) => {
+		if (!offered || !checkpointOnly(offered) || !matches(ctx, offered) || !isObjectRecord(event.payload) || !Array.isArray(event.payload.tools)) return;
+		const tools = event.payload.tools.filter((item) => isObjectRecord(item) && item.name === tool);
+		if (tools.length === 1) return { ...event.payload, tools, tool_choice: "required", parallel_tool_calls: false };
+	});
+	pi.on("tool_call", (event) => {
+		// [喵喵喵]: 专用摘要轮不授权执行任何任务，即使网关忽略了工具选择也不能继续干活。
+		if (offered && checkpointOnly(offered) && (event.toolName !== tool || event.toolCallId !== draft?.callId)) {
+			return { block: true, terminate: true, reason: "Only a single valid handoff checkpoint is allowed." };
+		}
 	});
 	pi.on("message_end", ({ message }, ctx) => {
 		if (!offered || message.role !== "assistant") return;
@@ -235,7 +297,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		const call = calls[0];
 		if (calls.length !== 1 || call?.name !== tool || message.provider !== offered.provider || message.model !== offered.model) return;
 		// [喵喵喵]: 工具执行参数可能已被隐私插件还原。只取模型原始输出的白名单字段，不复制执行参数或推理块。
-		const prompt = formatPrompt(call.arguments);
+		const prompt = formatPrompt(call.arguments, offered.waitForInput);
 		if (prompt) draft = { ...offered, sessionId: ctx.sessionManager.getSessionId(), callId: call.id, prompt };
 	});
 	pi.registerTool({
@@ -246,7 +308,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 			const text = result.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
 			return handoffResult(text || "Handoff failed");
 		},
-		description: "Hand unfinished authorized work to a new Pi session. Only when automatic handoff is due; call alone.",
+		description: "Prepare a checkpoint for a new Pi session, including completed work and pending decisions. Only when automatic handoff is due; call alone.",
 		parameters: {
 			type: "object", required: Object.keys(fields), additionalProperties: false,
 			properties: Object.fromEntries(Object.entries(fields).map(([name, description]) => [name, { type: "string", description, minLength: 1 }])),
@@ -260,51 +322,97 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
+		const budget = turn?.budget;
+		const urgent = !!budget && nearRequestLimit(budget.total, budget.limit);
+		const exhausted = !!budget && budget.total >= budget.limit;
+		if (urgent && !exhausted && !limitWarned) {
+			limitWarned = true;
+			ctx.ui.notify(t("网关请求已用 {total}/{limit}，优先交接。若无法交接，请手动新建会话。", budget), "warning");
+		}
+		// [喵喵喵]: turn_end 时本轮所有工具结果已经入账；只停止后续自动请求，不终止工具或关闭会话。
+		function pauseIfUrgent() {
+			if (!urgent || !budget || ctx.signal?.aborted) return;
+			ctx.ui.notify(exhausted ? t("网关请求已达上限 {limit}，请新建会话。", { limit: budget.limit })
+				: t("接近网关上限，无法安全交接。已暂停自动继续，请检查原会话。"), "warning");
+			ctx.abort();
+		}
 		if (offered) {
 			const [result] = event.toolResults;
-			if (draft && event.outcome === "completed" && event.toolResults.length === 1 && result?.toolCallId === draft.callId && !result.isError) pending = draft;
+			const leaf = event.toolResultEntryIds[0];
+			if (draft && leaf && event.outcome === "completed" && event.toolResults.length === 1 && result?.toolCallId === draft.callId && !result.isError) {
+				pending = { ...draft, leaf };
+			}
+			// [喵喵喵]: 工作轮选择正常答完时，仍可在最终收尾点准备一次摘要；专用摘要轮绝不递归触发。
+			const dedicated = checkpointOnly(offered);
+			if (!exhausted && !dedicated && !result && event.message.role === "assistant" && event.message.stopReason === "stop"
+				&& !busy(ctx) && matches(ctx, offered)) return;
 			withdraw();
-			if (!pending) finishHere(ctx, event.outcome === "completed" && !result?.isError ? "steer" : "restore");
+			if (!pending) {
+				finishHere(ctx, !urgent && !dedicated && event.outcome === "completed" && !result?.isError ? "steer" : "restore");
+				if (urgent) pauseIfUrgent();
+				else if (dedicated) {
+					ctx.ui.notify(t("交接摘要未生成，保留原会话。"), "warning");
+					if (!busy(ctx) && (event.outcome === "error" || result)) ctx.abort();
+				}
+			}
 			return;
 		}
-		// [喵喵喵]: 只利用工具后的自然下一轮，不为已结束的回复、取消或错误追加请求。
-		if (panel || !turn?.due || event.outcome !== "completed" || !event.toolResults.length || busy(ctx)
-			|| event.message.role !== "assistant" || event.message.stopReason === "length" || !ctx.model
-			|| event.message.provider !== ctx.model.provider || event.message.model !== ctx.model.id) return;
+		if (panel || exhausted || !turn?.due || event.outcome !== "completed" || busy(ctx) || event.context.pendingMessages.length
+			|| event.message.role !== "assistant" || !["stop", "toolUse"].includes(event.message.stopReason) || !ctx.model
+			|| event.message.provider !== ctx.model.provider || event.message.model !== ctx.model.id) return pauseIfUrgent();
 		if (!ctx.sessionManager.getSessionFile() || !pi.getAllTools().some(({ name }) => name === tool)) {
 			if (!warned) ctx.ui.notify(t("自动交接未启用：当前会话无法保存或交接工具不可用。"), "warning");
 			warned = true;
-			return;
+			return pauseIfUrgent();
 		}
 		// [喵喵喵]: ctx.model 会随用户切换而变化，不能把本轮已达标的进度交给检查期间切入的模型。
 		const selection = { provider: event.message.provider, model: event.message.model, thinking: pi.getThinkingLevel() };
 		const canTransfer = await canTransferSubagents(pi);
-		if (busy(ctx) || !matches(ctx, selection)) return;
+		if (busy(ctx) || !matches(ctx, selection)) return pauseIfUrgent();
 		if (!canTransfer) {
 			if (!warned) ctx.ui.notify(t("自动交接已暂缓：无法确认子代理状态，或还有任务无法转移。"), "warning");
 			warned = true;
-			return;
+			return pauseIfUrgent();
 		}
-		offered = selection;
+		offered = { ...selection, waitForInput: false, urgent };
 		pi.setActiveTools([...pi.getActiveTools(), tool]);
 		panel = new HandoffPanel(ctx, turn.progress ?? "");
+	});
+	pi.on("agent_before_settle", (event, ctx) => {
+		// [喵喵喵]: 工具、宿主重试和排队输入都已结束才补摘要。最后一条是 assistant 时，Pi 需要一条可续轮的上下文消息。
+		if (!offered || offered.waitForInput || offered.refreshed || event.outcome !== "completed" || event.continue || event.context.pendingMessages.length
+			|| busy(ctx) || !matches(ctx, offered)) return;
+		offered.waitForInput = true;
+		return { entries: [...event.entries, { type: "custom_message", ...checkpointMessage }], continue: true };
 	});
 	pi.on("agent_settled", (event, ctx) => {
 		if (offered) withdraw();
 		warned = false;
+		limitWarned = false;
 		if (!panel || replacing) return;
-		// [喵喵喵]: 同名命令会被 Pi 加上编号，原名不能再用于分发。
-		if (!pending || event.aborted || busy(ctx) || !pi.getCommands().some(({ source, name }) => source === "extension" && name === rotationCommand)) {
+		if (!pending || event.aborted || busy(ctx) || !matches(ctx, pending) || !canDispatch()) {
 			finishHere(ctx);
 			pending = undefined;
 			ctx.ui.notify(t("自动交接已取消，保留原会话。"), "warning");
 			return;
 		}
-		panel.boundary(t("正在检查子代理"));
-		pi.sendUserMessage(`/${rotationCommand} ${argument}`, { expandPromptTemplates: true });
+		if (pending.waitForInput && !panel.messages.length) {
+			ready = { handoff: pending, panel };
+			panel.waitForInput(() => {
+				discardReady(ctx);
+				ctx.ui.notify(t("自动交接已取消，保留原会话。"), "info");
+			});
+			panel = undefined;
+			pending = undefined;
+			return;
+		}
+		dispatch(panel);
 	});
 	return {
 		argument,
+		isReady(ctx: ExtensionContext) {
+			return !!ready && matches(ctx, ready.handoff) && !waitingForBash(ctx) && contextLeaf(ctx) === ready.handoff.leaf;
+		},
 		async run(ctx: ExtensionCommandContext) {
 			const handoff = pending;
 			pending = undefined;
@@ -320,8 +428,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 					const deadline = Date.now() + 120_000;
 					while (!interrupted() && waitingForBash(ctx)) {
 						if (Date.now() >= deadline) {
-							// [喵喵喵]: user_bash 没有完成事件，失败钩子也不会追加 bashExecution。超时后丢弃本次观察状态，避免永久阻塞后续交接。
-							bash = undefined;
+							// [喵喵喵]: 超时只能结束本次等待，不能当作命令已结束。后续交接仍须等到 bashExecution。
 							ctx.ui.notify(t("无法确认手动命令是否结束，本次不切换会话。"), "warning");
 							return;
 						}
@@ -330,13 +437,30 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 					current.boundary(t("正在检查子代理"));
 				}
 				if (interrupted() || !await stillDue(ctx)) return;
-				if (interrupted() || !await canTransferSubagents(pi)) return;
+				if (interrupted()) return;
+				if (!await canTransferSubagents(pi)) {
+					ctx.ui.notify(t("自动交接已暂缓：无法确认子代理状态，或还有任务无法转移。"), "warning");
+					return;
+				}
 				if (interrupted() || busy(ctx) || !matches(ctx, handoff) || waitingForBash(ctx)) return;
 				const { provider, model, thinking } = handoff;
+				if (contextLeaf(ctx) !== handoff.leaf) {
+					if (handoff.refreshed) return;
+					// [喵喵喵]: 等待期间的回信或命令结果不能被旧摘要覆盖。仅补一次，继续变化则退回草稿。
+					const retry = { provider, model, thinking, waitForInput: handoff.waitForInput, refreshed: true };
+					offered = retry;
+					pi.setActiveTools([...pi.getActiveTools(), tool]);
+					current.preparing();
+					pi.sendMessage(checkpointMessage, { triggerTurn: true });
+					// [喵喵喵]: sendMessage 本身不返回 Promise。若宿主在首轮开始前失败，仍需撤销工具并恢复暂存输入。
+					await ctx.waitForIdle();
+					if (offered === retry) withdraw();
+					return;
+				}
 				const { handoffCount, atLeast } = branchHandoffs(ctx.sessionManager);
 				const details = { handoffCount: handoffCount + 1, atLeast };
 				current.boundary(t("正在新建会话"), true);
-				replacing = true;
+				replacing = handoff;
 				await ctx.newSession({
 					parentSession,
 					async setup(manager) { manager.appendCustomEntry(selectionEntry, { provider, model, thinking }); },
@@ -351,7 +475,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 						const count = current.messages.length;
 						try {
 							// [喵喵喵]: 有插话时先存摘要，不触发推理。一次性提交按序合并的用户文本，让第一轮就能看到全部更正。
-							next.ui.notify(t("已新建会话，正在续接未完成任务。"), "info");
+							next.ui.notify(t(details.atLeast ? "当前分支 · 已自动交接至少 {count} 次" : "当前分支 · 已自动交接 {count} 次", { count: details.handoffCount }), "info");
 							await next.sendMessage({ customType: summaryType, content: handoff.prompt, display: true, details }, { triggerTurn: count === 0 });
 							if (count) {
 								if (count > 1) next.ui.notify(t("已按顺序合并 {count} 条暂存消息。", { count }), "info");
@@ -364,7 +488,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 					},
 				});
 			} finally {
-				replacing = false;
+				replacing = undefined;
 				if (shutdown) current.close();
 				else if (panel === current) {
 					finishHere(ctx);

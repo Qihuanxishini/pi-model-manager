@@ -31,7 +31,7 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 	let host: any;
 	try {
 		const { default: extension } = await import("../index.ts");
-		const { readRotationProgress } = await import("../session-rotation-store.ts");
+		const { beginRotation, readRotationProgress, trackRotationTurn } = await import("../session-rotation-store.ts");
 		const { STATE_DIR, STATE_PATH } = await import("../state-metadata-store.ts");
 		const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
 		const { createAgentSessionRuntime, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } = await import("@earendil-works/pi-coding-agent");
@@ -41,11 +41,14 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 			models: ["gpt-5.2", "gpt-5.1"].map((id) => ({ id, reasoning: true, contextWindow: 128000, maxTokens: 16000, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
 		};
 		await writeFile(MODELS_JSON_PATH, JSON.stringify({ providers: { gateway, alternate: gateway } }));
+		const limited = { mode: "fixed", interval: 3, requestLimit: 100 } as const;
 		await writeFile(STATE_PATH, JSON.stringify({ version: 6, managedProviderIds: ["gateway", "alternate"], providers: {
 			gateway: { sessionRotation: { mode: "random", min: 1, max: 1 }, clientHeaderProfile: "codex-cli" },
-			alternate: { sessionRotation: { mode: "fixed", interval: 3 }, clientHeaderProfile: "codex-cli" },
+			alternate: { sessionRotation: limited, clientHeaderProfile: "codex-cli" },
 		}, models: {}, requestHeaderProfiles: {} }));
 		const requests: any[] = [];
+		const checkpoints: any[] = [];
+		let switched: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 		const errors: string[] = [];
 		const notices: string[] = [];
 		let cancel = true;
@@ -53,12 +56,27 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 		let fleet = "Async runs:";
 		let switchDuringCheck = false;
 		let executions = 0;
+		let urgentReply: "probe" | "session_handoff" | undefined;
+		let failCheckpoint = false;
 		const summary = { goal: "fixture goal", constraints: "read only", completed: "inspected", remaining: "verify", subagents: "none", next: "check result" };
+		let emergencySession: string | undefined;
 		globalThis.fetch = async (input, init) => {
 			const request = new Request(input, init);
 			assert.equal(new URL(request.url).hostname, "handoff.invalid");
 			const body = await request.json();
+			if (body.tool_choice === "required") {
+				const n = checkpoints.push({ ...body, session: request.headers.get("session-id") });
+				if (failCheckpoint) {
+					await host.session.prompt("keep my correction", { streamingBehavior: "steer" });
+					return new Response("service unavailable", { status: 503, headers: { "x-should-retry": "false" } });
+				}
+				if (urgentReply) return response(100 + n, urgentReply, summary);
+				if (n === 2) return response(100 + n, "probe");
+				if (n === 3) return response(100 + n);
+				return response(100 + n, "session_handoff", { ...summary, goal: `checkpoint ${n}`, next: "Wait for approval to edit." });
+			}
 			const index = requests.push({ ...body, session: request.headers.get("session-id") });
+			if (urgentReply && request.headers.get("session-id") === emergencySession) return response(index, "probe");
 			if ([2, 4, 7, 9, 11, 14].includes(index)) return response(index, "probe");
 			if (index === 3 || index === 12) {
 				await host.session.prompt("first edit", { streamingBehavior: "steer" });
@@ -70,7 +88,7 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 		};
 		const manager = SessionManager.create(agentDir, join(agentDir, "sessions"));
 		host = await createAgentSessionRuntime(async (options) => {
-			const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
+			const settingsManager = SettingsManager.inMemory({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 }, compaction: { enabled: false } });
 			const modelRuntime = await ModelRuntime.create({ credentials: { async read() { return undefined; }, async list() { return []; }, async modify() { return undefined; }, async delete() {} }, modelsPath: MODELS_JSON_PATH, allowModelNetwork: false, refreshOnCreate: false });
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: agentDir, agentDir, settingsManager, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
@@ -108,12 +126,32 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 				notify: (text: string) => notices.push(text), getEditorText: () => draft, setEditorText: (text: string) => { draft = text; },
 				setStatus() {}, setWidget() {},
 			},
-			onError: (error: any) => errors.push(error.error), commandContextActions: { newSession: (options: any) => host.newSession(options) },
+			onError: (error: any) => { errors.push(error.error); switched?.reject(new Error(error.error)); },
+			commandContextActions: {
+				waitForIdle: () => session.waitForIdle(),
+				newSession: async (options: any) => {
+					const result = await host.newSession(options);
+					switched?.resolve();
+					return result;
+				},
+			},
 		});
 		host.setRebindSession(bind);
 		await bind(host.session);
 		await host.session.prompt("old-user-text");
-		assert.equal(requests.length, 1, "普通最终回复达到阈值也不追加请求");
+		assert.equal(requests.length, 1);
+		assert.equal(checkpoints.length, 1, JSON.stringify({ errors, notices }));
+		assert.deepEqual(checkpoints[0].tools.map((entry: any) => entry.name), ["session_handoff"]);
+		assert.match(JSON.stringify(checkpoints[0].input), /previous response is complete/);
+		assert.equal(host.session.sessionId, manager.getSessionId());
+		assert.equal(readRotationProgress(manager.getSessionId())[0]?.total, 2);
+		switched = Promise.withResolvers<void>();
+		await host.session.prompt("vetoed followup");
+		await switched.promise;
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.equal(draft, "vetoed followup");
+		assert.equal(requests.length, 1);
+		draft = "";
 		await host.session.prompt("first task");
 		assert.deepEqual(errors, []);
 		assert.equal(requests.length, 3);
@@ -126,6 +164,7 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 		assert.deepEqual(errors, []);
 		assert.equal(requests.length, 6, JSON.stringify(notices));
 		assert.equal(executions, 2);
+		assert.equal(checkpoints.length, 2, "答完后只准备一次，摘要轮不允许额外执行 probe");
 		for (const [i, request] of requests.entries()) {
 			const due = [2, 4].includes(i);
 			assert.equal(request.tools.some((entry: any) => entry.name === "session_handoff"), due);
@@ -143,6 +182,7 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 		assert.match(JSON.stringify(last.input), /fixture goal/);
 		assert.doesNotMatch(JSON.stringify(last.input), /old-user-text|old-tool-output|restored-local-value|call_5/);
 		assert.equal(readRotationProgress(manager.getSessionId())[0]?.used, 3);
+		assert.equal(readRotationProgress(manager.getSessionId())[0]?.total, 6, "三次对话请求和三次交接请求");
 		assert.equal(readRotationProgress(host.session.sessionId)[0]?.used, 1);
 		for (fleet of ["Detached foreground runs:", "workflow"]) {
 			const previousNotices = notices.length;
@@ -176,6 +216,99 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 			assert.equal(next.tools.some((entry: any) => entry.name === "session_handoff"), false);
 			assert.doesNotMatch(JSON.stringify(next.input), /Automatic session handoff is due/);
 			assert.deepEqual(Object.fromEntries(readRotationProgress(sessionId).map((row) => [row.provider, row.used])), { gateway: 2, alternate: 1 });
+		});
+
+		await t.test("答完后等用户输入才切换，旧会话不接收新消息，用户确认只发送一次", async () => {
+			const old = host.session.sessionId;
+			await host.session.prompt("discussion");
+			await host.session.prompt("ask for permission");
+			assert.equal(checkpoints.length, 4, JSON.stringify({ errors, notices }));
+			assert.equal(host.session.sessionId, old);
+			assert.equal(checkpoints[3].session, old);
+			assert.equal(requests.length, 17);
+			switched = Promise.withResolvers<void>();
+			await host.session.prompt("yes, only edit the file");
+			await switched.promise;
+			assert.notEqual(host.session.sessionId, old);
+			assert.equal(requests.length, 18);
+			assert.equal(requests.at(-1).session, host.session.sessionId);
+			assert.match(JSON.stringify(requests.at(-1).input[0]), /checkpoint 4/);
+			assert.equal(requests.at(-1).input[1].content[0].text, "yes, only edit the file");
+			assert.doesNotMatch(JSON.stringify(requests.at(-1).input), /ask for permission|restored-local-value/);
+			assert.equal(host.session.model.provider, "alternate");
+		});
+
+		await t.test("等待时新增上下文，重新准备一次摘要再切换", async () => {
+			await host.session.prompt("more work");
+			await host.session.prompt("finished work");
+			assert.equal(checkpoints.length, 5);
+			const old = host.session.sessionId;
+			await host.session.sendCustomMessage({ customType: "report", content: "late result", display: true });
+			switched = Promise.withResolvers<void>();
+			await host.session.prompt("continue now");
+			await switched.promise;
+			assert.notEqual(host.session.sessionId, old);
+			assert.equal(checkpoints.length, 6);
+			assert.match(JSON.stringify(checkpoints[5].input), /late result/);
+			assert.doesNotMatch(JSON.stringify(checkpoints[5].input), /continue now/);
+			assert.match(JSON.stringify(requests.at(-1).input), /checkpoint 6/);
+			assert.doesNotMatch(JSON.stringify(requests.at(-1).input), /checkpoint 5/);
+			assert.equal(requests.at(-1).input[1].content[0].text, "continue now");
+			assert.deepEqual(errors, []);
+		});
+
+		await t.test("累计 95 次时只准摘要；失败或工作流阻塞不继续，恢复后从新会话续接", async () => {
+			emergencySession = host.session.sessionId;
+			const usage = () => readRotationProgress(emergencySession!, { provider: "alternate", rule: limited })[0]!;
+			const signal = new AbortController().signal;
+			const attempt = await beginRotation(trackRotationTurn(signal, emergencySession!, true), "alternate", limited);
+			try {
+				const start = usage().total;
+				for (let i = start; i < 94; i++) assert.ok(attempt.recordRequest());
+			} finally {
+				attempt.finish();
+			}
+			assert.equal(usage().used, 1);
+			const before = executions;
+			urgentReply = "probe";
+			await host.session.prompt("urgent work");
+			assert.ok(notices.some((text) => text.includes("95/100")), JSON.stringify(notices));
+			assert.equal(executions, before + 1, "本轮工具完成，专用摘要轮越权调用被拦截");
+			assert.equal(usage().total, 96);
+			assert.equal(usage().used, 2, "普通请求尚未达到阈值，仍按累计用量保护");
+			assert.deepEqual(checkpoints.at(-1).tools.map((item: any) => item.name), ["session_handoff"]);
+			assert.match(JSON.stringify(checkpoints.at(-1).input), /budget is nearly exhausted/);
+			assert.ok(notices.some((text) => text.includes("已暂停自动继续")));
+			fleet = "workflow";
+			await host.session.prompt("workflow still running");
+			assert.equal(usage().total, 97, "工作流阻塞后不再自动发下一轮");
+			assert.equal(host.session.sessionId, emergencySession);
+			await host.session.prompt("still blocked");
+			assert.equal(usage().total, 98);
+			fleet = "Async runs:";
+			urgentReply = "session_handoff";
+			await host.session.prompt("resume safely");
+			assert.equal(usage().total, 100, "最后一次额度仍能完成有效的交接");
+			assert.notEqual(host.session.sessionId, emergencySession);
+			assert.match(JSON.stringify(requests.at(-1).input), /fixture goal/);
+			assert.equal(readRotationProgress(host.session.sessionId)[0]?.total, 1);
+			assert.deepEqual(errors, []);
+		});
+
+		await t.test("答完后专用摘要收到 503，即使宿主启用重试也不续跑，暂存输入退回草稿", async () => {
+			urgentReply = undefined;
+			draft = "";
+			const session = host.session.sessionId;
+			await host.session.prompt("one more question");
+			const prior = checkpoints.length;
+			failCheckpoint = true;
+			await host.session.prompt("finish discussion");
+			assert.equal(checkpoints.length, prior + 1);
+			assert.equal(host.session.sessionId, session);
+			assert.equal(readRotationProgress(session)[0]?.total, 4);
+			assert.equal(draft, "keep my correction");
+			assert.ok(notices.some((text) => text.includes("交接摘要未生成")));
+			assert.deepEqual(errors, []);
 		});
 	} finally {
 		await host?.dispose();

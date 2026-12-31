@@ -349,6 +349,7 @@ export class HandoffPanel {
 	private switching = false;
 	private commandHeld = false;
 	private editor?: EditorComponent;
+	private cancelReady?: () => void;
 	private selector?: Component;
 	private tui?: TUI;
 	private unsubscribe?: () => void;
@@ -364,6 +365,10 @@ export class HandoffPanel {
 			return {
 				invalidate() {},
 				render: (width) => {
+					if (this.cancelReady) {
+						const hint = theme.fg("accent", `↻ ${t("交接已就绪，等待下一条消息")}`) + theme.fg("muted", `  Esc ${t("取消")}`);
+						return [native.truncateToWidth(hint, width, "…")];
+					}
 					const stage = this.selector ? t("等待子代理确认接管") : this.stage;
 					const lines = [statusLine(theme, width, progress, stage, this.messages.length)];
 					if (this.commandHeld) lines.push(theme.fg("warning", t("命令还在输入框里，请在交接完成后执行。")));
@@ -379,7 +384,18 @@ export class HandoffPanel {
 		this.tui?.requestRender();
 	}
 
+	waitForInput(cancel: () => void) {
+		this.cancelReady = cancel;
+		this.tui?.requestRender();
+	}
+
+	preparing() {
+		this.atBoundary = false;
+		this.stage = t("正在生成交接摘要");
+		this.tui?.requestRender();
+	}
 	boundary(stage: string, switching = false) {
+		this.cancelReady = undefined;
 		this.atBoundary = true;
 		this.stage = stage;
 		this.switching = switching;
@@ -395,7 +411,15 @@ export class HandoffPanel {
 	}
 
 	private input(tui: TUI, data: string) {
-		if (!this.atBoundary || native.isKeyRelease(data) || tui.hasOverlay()) return;
+		if (native.isKeyRelease(data) || tui.hasOverlay()) return;
+		if (this.cancelReady) {
+			if (isEditor(focused(tui)) && native.matchesKey(data, native.Key.escape)) {
+				this.cancelReady();
+				return { consume: true };
+			}
+			return;
+		}
+		if (!this.atBoundary) return;
 		const target = focused(tui);
 		const selecting = !!this.selector && target === this.selector;
 		const editor = selecting ? this.editor : target;
@@ -433,6 +457,7 @@ export class HandoffPanel {
 	}
 
 	close(ctx?: ExtensionContext) {
+		this.cancelReady = undefined;
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.tui = undefined;

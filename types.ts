@@ -23,12 +23,13 @@ export type OpenAIServiceTier = "priority" | "ultrafast";
 export type SessionRotation = (
 	| { mode: "fixed"; interval: number }
 	| { mode: "random"; min: number; max: number }
-) & { scope?: string };
+) & { scope?: string; requestLimit?: number };
 export interface SessionRotationDraft {
 	mode: "off" | SessionRotation["mode"];
 	interval: number;
 	min: number;
 	max: number;
+	requestLimit?: number;
 }
 
 export const DEFAULT_PROVIDER_HTTP_PROXY_URL = "http://127.0.0.1:7890";

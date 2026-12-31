@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatUnknownError } from "./common.ts";
 import { t } from "./i18n.ts";
-import { rotationKey } from "./session-rotation-settings.ts";
+import { nearRequestLimit, rotationKey } from "./session-rotation-settings.ts";
 import { STATE_DIR } from "./state-metadata-store.ts";
 import type { SessionRotation } from "./types.ts";
 
@@ -67,14 +67,16 @@ function releaseExitedProcesses(db: DatabaseSync): void {
 export interface RotationTurn {
 	sessionId: string;
 	due: boolean;
+	summary?: boolean;
 	progress?: string;
+	budget?: { total: number; limit: number };
 }
 
-// [喵喵喵]: 只认 Pi 主循环本轮的信号和会话；缓存预热、摘要和子代理即使复用接入也不领用本轮计数。
+// [喵喵喵]: 只认 Pi 主循环本轮的信号和会话；交接摘要单计入累计请求，预热和子代理不领用主轮计数。
 const turns = new WeakMap<AbortSignal, RotationTurn>();
 
-export function trackRotationTurn(signal: AbortSignal, sessionId: string): RotationTurn {
-	const turn = { sessionId, due: false };
+export function trackRotationTurn(signal: AbortSignal, sessionId: string, summary = false): RotationTurn {
+	const turn = { sessionId, due: false, summary };
 	turns.set(signal, turn);
 	return turn;
 }
@@ -88,7 +90,7 @@ export function takeRotationTurn(signal: AbortSignal | undefined, sessionId: str
 }
 
 export interface RotationAttempt {
-	recordRequest(): void;
+	recordRequest(): boolean;
 	finish(): void;
 }
 
@@ -111,17 +113,25 @@ function reserve(db: DatabaseSync, turn: RotationTurn, provider: string, rule: S
 	const token = randomUUID();
 	db.prepare("INSERT INTO pending VALUES (?, ?, ?, ?)").run(session, provider, token, process.pid);
 	db.exec("COMMIT");
+	const limit = rule.requestLimit;
+	if (limit !== undefined) turn.budget = { total: changed ? 0 : current.total, limit };
 	let closed = false;
 	return {
 		recordRequest() {
-			// [喵喵喵]: 占位存续期间本行不会被轮换或清理，实际发出一次 HTTP 请求就加一次消耗。
-			if (closed) return;
-			withDatabase((db) => {
-				const row = db.prepare(`UPDATE progress SET used = used + 1, total = total + 1, updated = ?
-					WHERE session = ? AND provider = ? RETURNING used, target`).get(Date.now(), session, provider);
-				if (!row) return;
-				turn.due = Number(row.used) >= Number(row.target);
+			// [喵喵喵]: 同一会话可以在两个进程里打开。重试也在发送前原子检查上限并计数，未获额度不发请求。
+			if (closed) return false;
+			return withDatabase((db) => {
+				const row = db.prepare(`UPDATE progress SET used = used + ?, total = total + 1, updated = ?
+					WHERE session = ? AND provider = ? AND total < ? RETURNING used, target, total`)
+					.get(turn.summary ? 0 : 1, Date.now(), session, provider, limit ?? Number.MAX_SAFE_INTEGER);
+				if (!row) {
+					if (turn.budget) turn.budget.total = turn.budget.limit;
+					return false;
+				}
+				if (turn.budget) turn.budget.total = Number(row.total);
+				turn.due = Number(row.used) >= Number(row.target) || nearRequestLimit(Number(row.total), limit);
 				if (turn.due) turn.progress = `${row.used}/${row.target}`;
+				return true;
 			});
 		},
 		finish() {

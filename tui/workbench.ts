@@ -269,7 +269,9 @@ class WorkbenchController {
 			if (this.window.disposed) return;
 			if (edit.kind === "provider") {
 				const errors = validateProviderDraft(edit.draft, latest, this.builtins, edit.originalId);
-				if (!this.validate(errors, errors[0] === t("最少请求次数不能大于最多请求次数") ? "sessionRotation.max" : "providerId")) return;
+				const field = errors[0] === t("最少请求次数不能大于最多请求次数") ? "sessionRotation.max"
+					: errors[0] === t("网关请求上限必须大于交接阈值或随机区间上限") ? "sessionRotation.requestLimit" : "providerId";
+				if (!this.validate(errors, field)) return;
 				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveProviderConfiguration(this.pi, this.ctx, edit.draft, edit.originalId, baseline)), true);
 				edit.originalId = edit.draft.providerId;
 				this.providerId = edit.draft.providerId;

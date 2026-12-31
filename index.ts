@@ -14,6 +14,7 @@ import { closeProviderProxyAgents } from "./provider-proxy.ts";
 import { registerAllFromState, registerCatalogFromState } from "./provider-registrar.ts";
 import { createRequestPipeline } from "./request-pipeline.ts";
 import { cleanRotationProgress, readRotationProgress } from "./session-rotation-store.ts";
+import { nearRequestLimit } from "./session-rotation-settings.ts";
 import { branchHandoffs, registerSessionHandoff } from "./session-handoff.ts";
 import { readState } from "./state-store.ts";
 import { rotationDetails, showRotationProgress } from "./tui/handoff-panel.ts";
@@ -24,7 +25,7 @@ async function prepareConfiguration(): Promise<void> {
 	await syncManagedThinkingMaps();
 }
 
-async function rotationSummary(ctx: ExtensionCommandContext) {
+async function rotationSummary(ctx: ExtensionCommandContext, ready: boolean) {
 	const { handoffCount, atLeast } = branchHandoffs(ctx.sessionManager);
 	const heading = t(atLeast ? "当前分支 · 已自动交接至少 {count} 次" : "当前分支 · 已自动交接 {count} 次", { count: handoffCount });
 	const branch = { heading, handoffs: `${atLeast ? "≥" : ""}${handoffCount}` };
@@ -36,10 +37,13 @@ async function rotationSummary(ctx: ExtensionCommandContext) {
 	const [active] = readRotationProgress(sessionId, { provider, rule });
 	const target = active?.target ?? (rule.mode === "fixed" ? rule.interval : `${rule.min}–${rule.max}`);
 	const requests = `${active?.used ?? 0}/${target}`;
+	const total = active?.total ?? 0;
+	const due = active && (active.used >= active.target || nearRequestLimit(total, rule.requestLimit));
 	return {
 		...branch, provider, requests, status: t("已发请求 {requests}", { requests }),
-		total: active && active.total !== active.used ? t("累计请求 {total}", { total: active.total }) : undefined,
-		pending: active && active.used >= active.target ? t("等待交接时机") : undefined,
+		total: rule.requestLimit ? t("网关累计 {total}/{limit}", { total, limit: rule.requestLimit })
+			: active && total !== active.used ? t("累计请求 {total}", { total }) : undefined,
+		pending: due ? t(ready ? "交接已就绪，等待下一条消息" : "等待交接时机") : undefined,
 	};
 }
 
@@ -110,7 +114,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 			if (handoff && args === handoff.argument) return handoff.run(ctx);
 			if (!ctx.hasUI) return;
 			try {
-				const summary = await rotationSummary(ctx);
+				const summary = await rotationSummary(ctx, !!handoff?.isReady(ctx));
 				if (ctx.mode === "tui") await showRotationProgress(ctx, summary);
 				else ctx.ui.notify(`${summary.heading}\n${rotationDetails(summary).join(" · ")}`, "info");
 			} catch (error) {
