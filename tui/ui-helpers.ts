@@ -4,10 +4,11 @@
 //
 // 工作区模型表按可用列宽收敛；接入摘要与完整端点供详情区复用。
 
+import { stripVTControlCharacters } from "node:util";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { t } from "../i18n.ts";
 import { API_KINDS, supportsFastMode } from "../model-api.ts";
-import { getAuthStatusText, getProviderDisplayName } from "../state-document.ts";
+import { getAuthStatus, getProviderDisplayName } from "../state-document.ts";
 import { getClientHeaderProfileDisplay, getClientHeaderProfileLabel, resolveClientHeaderProfile } from "../presets/client-headers.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
 import type {
@@ -18,6 +19,7 @@ import type {
 	StoredRequestHeaderProfile,
 } from "../types.ts";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { ui } from "./workbench-types.ts";
 
 export function plainTerminalText(text: string): string {
 	return text.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
@@ -43,8 +45,12 @@ interface FixedColumn {
 	color?: ThemeColor;
 }
 
+function clipPlain(text: string, width: number): string {
+	// [喵喵喵]: Pi 裁剪时会在省略号两侧插入 ANSI 重置码，纯文本列和预览要在着色前移除。
+	return stripVTControlCharacters(truncateToWidth(plainTerminalText(text), width, "…"));
+}
 function fitColumn(text: string, columns: number, align: ColumnAlign = "left"): string {
-	const clipped = truncateToWidth(plainTerminalText(text), columns, "…");
+	const clipped = clipPlain(text, columns);
 	const pad = " ".repeat(Math.max(0, columns - visibleWidth(clipped)));
 	return align === "right" ? pad + clipped : clipped + pad;
 }
@@ -72,17 +78,20 @@ export function formatApiShort(api: string): string {
 	return plainTerminalText(api);
 }
 
-function getAuthKind(apiKey: string | undefined): string {
-	const status = getAuthStatusText(apiKey);
-	if (status === "no apiKey") return "auth?";
-	if (status === "command apiKey") return "cmd";
-	if (status.startsWith("env missing:")) return "miss";
-	if (status.startsWith("env ")) return "env";
-	return "key";
+function formatAuth(apiKey: string | undefined, details = false): Pick<FixedColumn, "text" | "color"> {
+	const { kind, variables } = getAuthStatus(apiKey);
+	const label = {
+		unset: ui("未填写", "Unset"), command: ui("命令", "Command"), key: ui("密钥", "Key"),
+		missing: ui("变量缺失", "No env"), env: ui("环境变量", "Env var"), template: ui("变量模板", "Template"),
+	}[kind];
+	return {
+		text: details && variables ? `${label}: ${variables.join(", ")}` : label,
+		color: kind === "missing" || kind === "unset" ? "warning" : undefined,
+	};
 }
 
 function getProviderProxyText(provider: StoredProvider): string {
-	return provider.httpProxyEnabled ? "proxy" : "direct";
+	return provider.httpProxyEnabled ? t("代理") : ui("直连", "Direct");
 }
 
 function formatProviderHeaderProfile(
@@ -91,16 +100,16 @@ function formatProviderHeaderProfile(
 ): string {
 	if (provider.clientHeaderProfile === "recommended") {
 		const resolved = resolveClientHeaderProfile(provider.clientHeaderProfile, provider.api);
-		return `Auto→${getClientHeaderProfileLabel(resolved)}`;
+		return `${ui("自动", "Auto")} → ${getClientHeaderProfileLabel(resolved)}`;
 	}
-	if (provider.clientHeaderProfile === "disabled") return "Off";
+	if (provider.clientHeaderProfile === "disabled") return t("不添加");
 	if (provider.clientHeaderProfile === "custom") {
 		if (provider.requestHeaderProfileId) {
 			const profile = requestHeaderProfiles[provider.requestHeaderProfileId];
-			return profile ? `Custom:${profile.name}` : `Custom:${provider.requestHeaderProfileId}`;
+			return profile ? `${ui("自定义", "Custom")} · ${profile.name}` : t("自定义请求头缺失：{id}", { id: provider.requestHeaderProfileId });
 		}
 		const inlineCount = Object.keys(provider.customClientHeaders ?? {}).length;
-		return inlineCount > 0 ? `Inline(${inlineCount})` : "Custom?";
+		return inlineCount > 0 ? `${ui("内联", "Inline")} (${inlineCount})` : t("自定义请求头（未选择）");
 	}
 	return getClientHeaderProfileLabel(provider.clientHeaderProfile);
 }
@@ -109,23 +118,33 @@ export function formatProviderSummaryLine(
 	provider: StoredProvider,
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile> = {},
 ): string {
-	return `${formatApiShort(provider.api)} · ${provider.models.length} ${t("模型")} · headers ${formatProviderHeaderProfile(provider, requestHeaderProfiles)} · proxy ${getProviderProxyText(provider)} · auth ${getAuthKind(provider.apiKey)}`;
+	return `${formatApiShort(provider.api)} · ${provider.models.length} ${t("模型")} · ${t("请求头")} ${formatProviderHeaderProfile(provider, requestHeaderProfiles)} · ${getProviderProxyText(provider)} · ${t("认证")} ${formatAuth(provider.apiKey).text}`;
 }
 
-export function formatProviderEndpointLine(provider: StoredProvider): string {
-	const proxy = provider.httpProxyEnabled ? ` · proxy ${redactUrlForDisplay(provider.httpProxyUrl ?? "http://127.0.0.1:7890")}` : "";
-	return `endpoint  ${redactUrlForDisplay(provider.baseUrl)}${proxy}`;
+function authHeaderLabel(provider: StoredProvider): string {
+	return `${t("认证头")} ${provider.authHeader ? "Bearer" : t("默认")}`;
 }
 
-function getProviderListColumns(providerId: string, provider: StoredProvider | undefined, availableWidth: number): FixedColumn[] {
-	const authKind = provider ? getAuthKind(provider.apiKey) : "";
+export function formatProviderDetails(provider: StoredProvider, profiles: Record<string, StoredRequestHeaderProfile>): string {
+	const route = provider.httpProxyEnabled ? `${t("代理")} ${redactUrlForDisplay(provider.httpProxyUrl ?? "http://127.0.0.1:7890")}` : getProviderProxyText(provider);
+	return [
+		`${formatApiShort(provider.api)} · ${provider.models.length} ${t("模型")} · ${route}`,
+		`Base URL  ${redactUrlForDisplay(provider.baseUrl)}`,
+		`${t("请求头")} ${formatProviderHeaderProfile(provider, profiles)}`,
+		`${t("认证")} ${formatAuth(provider.apiKey, true).text} · ${authHeaderLabel(provider)}`,
+	].join("\n");
+}
+
+function getProviderListColumns(providerId: string, provider: StoredProvider | undefined, availableWidth: number) {
+	const displayName = provider ? getProviderDisplayName(providerId, provider) : t("名称");
+	const sameName = provider && displayName === providerId;
 	const id: FixedColumn = { text: provider ? providerId : `${t("接入")} ID`, width: 16 };
-	const name: FixedColumn = { text: provider ? getProviderDisplayName(providerId, provider) : t("名称"), width: 14 };
-	const api: FixedColumn = { text: provider ? formatApiShort(provider.api) : "API", width: 9 };
-	const models: FixedColumn = { text: provider ? String(provider.models.length) : t("模型"), width: 6, align: "right" };
-	const auth: FixedColumn = { text: provider ? authKind : t("认证"), width: 6, color: authKind === "auth?" || authKind === "miss" ? "warning" : undefined };
-	const proxy: FixedColumn = { text: provider ? getProviderProxyText(provider) : t("代理"), width: 6 };
-	const endpoint: FixedColumn = { text: provider ? redactUrlForDisplay(provider.baseUrl) : "Base URL", width: 20 };
+	const name: FixedColumn = { text: sameName ? "—" : displayName, width: 14, color: sameName ? "dim" : undefined };
+	const api: FixedColumn = { text: provider ? formatApiShort(provider.api) : ui("协议", "Protocol"), width: 9 };
+	const models: FixedColumn = { text: provider ? String(provider.models.length) : ui("模型数", "Models"), width: 6, align: "right" };
+	const auth: FixedColumn = { ...(provider ? formatAuth(provider.apiKey) : { text: t("认证") }), width: 8 };
+	const proxy: FixedColumn = { text: provider ? getProviderProxyText(provider) : ui("路由", "Route"), width: 6 };
+	const endpoint: FixedColumn = { text: provider ? redactUrlForDisplay(provider.baseUrl) : "Base URL", width: 24 };
 	const columns = [id, name, api, models, auth, proxy, endpoint];
 	const totalWidth = () => columns.reduce((sum, column) => sum + column.width, 0) + Math.max(0, columns.length - 1) * 2;
 	for (const column of [endpoint, name, proxy, auth, api, models]) {
@@ -138,15 +157,28 @@ function getProviderListColumns(providerId: string, provider: StoredProvider | u
 		id.width += idExtra;
 		endpoint.width += remaining - idExtra;
 	} else id.width = Math.max(0, id.width + remaining);
-	return columns;
+	return { columns, hasEndpoint: columns.includes(endpoint) };
 }
 
+export function formatProviderPreview(provider: StoredProvider, profiles: Record<string, StoredRequestHeaderProfile>, width: number): string {
+	const headers = `${t("请求头")} ${formatProviderHeaderProfile(provider, profiles)}`;
+	const { hasEndpoint } = getProviderListColumns("", undefined, width - 2);
+	const separator = "  ·  ";
+	if (hasEndpoint) {
+		const auth = authHeaderLabel(provider);
+		return `${clipPlain(headers, width - visibleWidth(separator + auth))}${separator}${auth}`;
+	}
+	const url = redactUrlForDisplay(provider.baseUrl);
+	if (width < 42) return `${clipPlain(url, width)}\n${clipPlain(headers, width)}`;
+	const right = clipPlain(headers, width - visibleWidth(separator) - 20);
+	return `${clipPlain(url, width - visibleWidth(separator + right))}${separator}${right}`;
+}
 export function formatProviderListHeader(menuWidth: number): string {
-	return formatTableHeader(joinFixedColumns(getProviderListColumns("", undefined, Math.max(0, menuWidth - 2))));
+	return formatTableHeader(joinFixedColumns(getProviderListColumns("", undefined, Math.max(0, menuWidth - 2)).columns));
 }
 
 export function formatProviderListRow(providerId: string, provider: StoredProvider, availableWidth: number, theme: Theme): string {
-	return joinFixedColumns(getProviderListColumns(providerId, provider, availableWidth), theme);
+	return joinFixedColumns(getProviderListColumns(providerId, provider, availableWidth).columns, theme);
 }
 
 function getHeaderProfileColumns(id: string, profile: StoredRequestHeaderProfile | undefined, usage: number, availableWidth: number): FixedColumn[] {

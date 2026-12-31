@@ -33,7 +33,6 @@ interface ProviderMetadata {
 	customClientHeaders?: Record<string, string>;
 	httpProxyEnabled?: boolean;
 	httpProxyUrl?: string;
-	openAIResponsesAutoRecoveryEnabled?: boolean;
 	sessionRotation?: StoredProvider["sessionRotation"];
 	anthropicApiRoot?: boolean;
 }
@@ -121,8 +120,6 @@ function readProviderMetadata(raw: unknown, path: string): ProviderMetadata {
 	if (httpProxyEnabled !== undefined) metadata.httpProxyEnabled = httpProxyEnabled;
 	const httpProxyUrl = readOptionalString(raw, "httpProxyUrl", path);
 	if (httpProxyUrl !== undefined) metadata.httpProxyUrl = httpProxyUrl;
-	const autoRecoveryEnabled = readOptionalBoolean(raw, "openAIResponsesAutoRecoveryEnabled", path);
-	if (autoRecoveryEnabled !== undefined) metadata.openAIResponsesAutoRecoveryEnabled = autoRecoveryEnabled;
 	if (raw.sessionRotation !== undefined) {
 		const error = validateRotation(raw.sessionRotation);
 		if (error) fail(`${path}.sessionRotation`, error);
@@ -209,7 +206,6 @@ function extractProviderMetadata(provider: StoredProvider): ProviderMetadata {
 	if (provider.httpProxyEnabled) metadata.httpProxyEnabled = true;
 	const httpProxyUrl = provider.httpProxyUrl?.trim();
 	if (httpProxyUrl) metadata.httpProxyUrl = httpProxyUrl;
-	if (provider.openAIResponsesAutoRecoveryEnabled) metadata.openAIResponsesAutoRecoveryEnabled = true;
 	if (provider.api === "openai-responses" && provider.sessionRotation) metadata.sessionRotation = cloneJson(provider.sessionRotation);
 	return metadata;
 }

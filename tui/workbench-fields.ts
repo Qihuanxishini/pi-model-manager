@@ -32,7 +32,7 @@ function toggle(id: string, label: string, value: boolean, apply: (value: boolea
 
 function rotationFields(draft: ProviderDraft): WorkbenchRow[] {
 	const rule = draft.sessionRotation ?? rotationDraft();
-	const rows = [select("sessionRotation", t("自动会话交接"), rule.mode, [
+	const rows = [select("sessionRotation", t("交接模式"), rule.mode, [
 		{ id: "off", label: t("关闭"), description: t("不计数，不自动新建会话。") },
 		{ id: "fixed", label: t("固定次数"), description: t("达到固定次数后，由当前模型总结未完成任务并在新会话继续。") },
 		{ id: "random", label: t("随机次数"), description: t("每个新会话在区间内抽一次交接目标，达到后自动交接未完成任务。") },
@@ -50,7 +50,7 @@ function rotationFields(draft: ProviderDraft): WorkbenchRow[] {
 }
 
 export function providerFields(draft: ProviderDraft, isNewProvider: boolean, profiles: StateDocument["requestHeaderProfiles"], clearKey: () => void, keyVisibility: { visible: boolean; toggle: () => void }): WorkbenchRow[] {
-	const basics = [
+	const basics: WorkbenchRow[] = [
 		select("api", t("API 协议"), draft.api, getApiChoices(), (api) => switchProviderDraftApiPreset(draft, api), ui("切换协议会同步转换地址版本与默认认证变量；保存前不会发送请求。", "Switching updates the URL version and default auth variable; no request is sent before saving.")),
 		text("providerId", t("接入 ID（必填）"), draft.providerId, (value) => {
 			if (!/^[A-Za-z0-9._-]{1,48}$/.test(value)) throw new Error(t("接入 ID 只能包含字母、数字、点、下划线和连字符") + " · 1–48");
@@ -62,7 +62,11 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 			validateRequestBaseUrl(value);
 			draft.baseUrl = resolveProviderDraftBaseUrl(draft.api, value);
 		}), value: redactUrlForDisplay(draft.baseUrl) },
-	].map((row) => ({ ...row, group: ui("基础连接", "Connection") }));
+	];
+	if (draft.api === "openai-completions") basics.push(select("openAIChatCompatibilityMode", t("协议兼容"), draft.openAIChatCompatibilityMode ?? "standard", [
+		{ id: "standard", label: t("标准 · Pi 默认"), description: t("标准模式：保持 Pi 默认兼容判断。") },
+		{ id: "compatible", label: t("兼容 · system"), description: t("兼容模式：系统提示词强制使用 system role，适合忽略 developer 的中转。") },
+	], (value) => { draft.openAIChatCompatibilityMode = value; }));
 	const profileChoices: Choice[] = [
 		...getBuiltInProfileChoices(),
 		...Object.entries(profiles).sort(([a], [b]) => a.localeCompare(b)).map(([id, profile]) => ({ id: `custom:${id}`, label: `${profile.name} (${id})` })),
@@ -89,7 +93,7 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 			value: profileId === "inline" ? profileChoices.find((c) => c.id === "inline")?.label : describeProfile(draft.clientHeaderProfile, draft.api, draft.requestHeaderProfileId, profiles),
 		},
 	];
-	const transport: WorkbenchRow[] = [
+	const proxy: WorkbenchRow[] = [
 		toggle("httpProxyEnabled", t("本机代理"), draft.httpProxyEnabled, (value) => {
 			draft.httpProxyEnabled = value;
 			if (value && !draft.httpProxyUrl.trim()) draft.httpProxyUrl = DEFAULT_PROVIDER_HTTP_PROXY_URL;
@@ -103,16 +107,13 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 			draft.httpProxyUrl = value;
 		}), value: redactUrlForDisplay(draft.httpProxyUrl), description: ui("输入新地址替换，留空保留；不回显已保存的代理凭据。", "Enter a replacement URL; empty keeps it. Stored proxy credentials are not shown.") },
 	];
-	if (draft.api === "openai-completions") transport.push(select("openAIChatCompatibilityMode", t("协议兼容"), draft.openAIChatCompatibilityMode ?? "standard", [
-		{ id: "standard", label: t("标准 · Pi 默认"), description: t("标准模式：保持 Pi 默认兼容判断。") },
-		{ id: "compatible", label: t("兼容 · system"), description: t("兼容模式：系统提示词强制使用 system role，适合忽略 developer 的中转。") },
-	], (value) => { draft.openAIChatCompatibilityMode = value; }));
-	if (draft.api === "openai-responses") transport.push(
-		toggle("openAIResponsesAutoRecoveryEnabled", t("跨资源自动恢复"), draft.openAIResponsesAutoRecoveryEnabled ?? false, (value) => { draft.openAIResponsesAutoRecoveryEnabled = value; },
-			t("开启 — 仅在指定错误后剥离旧 item ID 并重试一次，保留思维链")),
-		...rotationFields(draft),
-	);
-	return [...basics, ...authentication.map((row) => ({ ...row, group: ui("认证与请求头", "Authentication & headers") })), ...transport.map((row) => ({ ...row, group: ui("传输与兼容", "Transport & compatibility") }))];
+	const handoff = draft.api === "openai-responses" ? rotationFields(draft) : [];
+	return [
+		...basics.map((row) => ({ ...row, group: ui("基础连接", "Connection") })),
+		...authentication.map((row) => ({ ...row, group: ui("认证与请求头", "Authentication & headers") })),
+		...proxy.map((row) => ({ ...row, group: ui("网络代理", "Network proxy") })),
+		...handoff.map((row) => ({ ...row, group: t("自动会话交接") })),
+	];
 }
 
 export function modelFields(draft: ModelDraft, discover: () => Promise<void>): WorkbenchRow[] {

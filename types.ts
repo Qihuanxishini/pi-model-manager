@@ -97,8 +97,6 @@ export interface StoredProvider {
 	customClientHeaders?: Record<string, string>;
 	httpProxyEnabled?: boolean;
 	httpProxyUrl?: string;
-	/** 仅在跨资源、item ID 或加密状态错误后剥离旧 item ID 并重试一次，完整保留推理内容。 */
-	openAIResponsesAutoRecoveryEnabled?: boolean;
 	sessionRotation?: SessionRotation;
 	models: StoredModel[];
 	/** [喵喵喵]: 仅用于接入级提示，非对话模型的原始定义始终留在 models.json。 */
@@ -121,7 +119,6 @@ export interface ProviderDraft {
 	api: ApiKind;
 	/** Chat Completions 系统提示词兼容模式；standard 保持 Pi 默认判断。 */
 	openAIChatCompatibilityMode?: OpenAIChatCompatibilityMode;
-	openAIResponsesAutoRecoveryEnabled?: boolean;
 	sessionRotation?: SessionRotationDraft;
 	baseUrl: string;
 	apiKey: string;

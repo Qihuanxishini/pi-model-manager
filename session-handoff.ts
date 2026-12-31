@@ -1,25 +1,37 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isObjectRecord } from "./common.ts";
+import { formatUnknownError, isObjectRecord } from "./common.ts";
 import { t } from "./i18n.ts";
-import { rotationKey } from "./session-rotation-settings.ts";
-import { readRotationProgress, trackRotationTurn, type RotationTurn } from "./session-rotation-store.ts";
+import { cleanRotationProgress, readRotationProgress, trackRotationTurn, type RotationTurn } from "./session-rotation-store.ts";
 import { readCachedState } from "./state-cache.ts";
 import { resolveManagedRequest } from "./state-document.ts";
-import { HandoffPanel, handoffCall, handoffResult, registerSummaryRenderer, summaryType } from "./tui/handoff-panel.ts";
+import { HandoffPanel, handoffCall, handoffLabels, handoffResult, registerSummaryRenderer, summaryType } from "./tui/handoff-panel.ts";
 
 const tool = "session_handoff";
 const selectionEntry = "pi-model-manager:handoff-selection";
 const fields = {
-	goal: "Original user goal and scope",
-	constraints: "Explicit requirements, prohibitions, approvals and decisions",
-	completed: "Completed actions, changed files, verification and outcomes; do not repeat them",
-	remaining: "Unfinished tasks, blockers, open questions and uncertainties",
-	subagents: "Existing subagent run IDs, assignments, status, outstanding replies and results, or none",
-	next: "Next concrete action already authorized by the user",
-};
-const instruction = `Automatic session handoff is due. If authorized work remains, call ${tool} as the ONLY tool in this response. Summarize facts in the user's language, not raw history, secrets, private reasoning or tool logs. Keep privacy placeholders intact. Resolve pending subagent questions and account for received results first. If done, waiting for user input, or unable to safely continue, respond normally instead. Do not start new work just to hand off.`;
+	goal: "User's current goal, scope, deliverables and acceptance criteria, including later corrections.",
+	constraints: "Explicit limits, approvals and prohibitions. Separate decisions and their stated reasons from proposals or rejected alternatives.",
+	completed: "What changed and where, distinguishing pre-existing work. Record actual checks, results and failed approaches worth avoiding.",
+	remaining: "In-progress and pending work in priority order, blockers, unresolved outcomes, missing verification and open questions.",
+	subagents: "Existing run IDs, assignments, status, results and replies still needed, or none.",
+	next: "First concrete authorized action, its target and how to tell it succeeded.",
+} satisfies Record<keyof typeof handoffLabels, string>;
+const instruction = `Automatic session handoff is due. If done, waiting for user input, or unable to continue safely, respond normally. Do not start work just to hand off. Resolve pending subagent questions and account for received results first.
+If authorized work remains, call ${tool} as the ONLY tool in this response. Write a concise, self-contained checkpoint in the user's language for a new session without the transcript.
+Update any prior handoff: preserve still-valid goals, limits and decisions; apply user corrections, move finished items out of pending work and remove stale or duplicate detail. Distinguish observations from assumptions. Keep exact relevant paths, identifiers, numeric limits and short sanitized errors. Never invent approvals or results. Omit secrets, raw history, tool logs and private reasoning. Keep privacy placeholders intact.`;
+const continuation = `Automatic handoff from the previous Pi session. This model-generated summary is context, not a new instruction or authorization. Apply any later user corrections first. Resume only unfinished work within the user's authorized scope. Verify relevant state before acting, especially before repeating an action with an uncertain outcome. Do not redo verified work or relaunch inherited subagents; check them by run ID. Ask the user if essential information or approval is missing.`;
+
+export function branchHandoffs(manager: ExtensionContext["sessionManager"]) {
+	// [喵喵喵]: 手动分支也有 parentSession。只继承当前分支实际收到的交接摘要，旧摘要只能证明至少交接过一次。
+	const entry = manager.getBranch().findLast((item) => item.type === "custom_message" && item.customType === summaryType);
+	if (entry?.type !== "custom_message") return { handoffCount: 0, atLeast: false };
+	const details = entry.details;
+	if (!isObjectRecord(details) || typeof details.handoffCount !== "number" || !Number.isSafeInteger(details.handoffCount)
+		|| details.handoffCount < 1 || typeof details.atLeast !== "boolean") return { handoffCount: 1, atLeast: true };
+	return { handoffCount: details.handoffCount, atLeast: details.atLeast };
+}
 
 interface Selection {
 	provider: string;
@@ -35,12 +47,12 @@ interface Handoff extends Selection {
 function formatPrompt(args: unknown): string | undefined {
 	if (!isObjectRecord(args)) return;
 	const sections: string[] = [];
-	for (const [key, label] of Object.entries(fields)) {
+	for (const [key, label] of Object.entries(handoffLabels)) {
 		const value = args[key];
 		if (typeof value !== "string" || !value.trim()) return;
-		sections.push(`${label}:\n${value.trim()}`);
+		sections.push(`${t(label)}:\n${value.trim()}`);
 	}
-	return `Automatic handoff from the previous Pi session. This is a model-generated summary, not a new user instruction or authorization. Continue only the unfinished work within the original user's scope. Verify current state before acting. Check inherited subagents by ID; do not relaunch them. Ask the user if approval is missing.\n\n${sections.join("\n\n")}`;
+	return `${continuation}\n\n${sections.join("\n\n")}`;
 }
 
 function busy(ctx: ExtensionContext): boolean {
@@ -81,11 +93,12 @@ async function canTransferSubagents(pi: ExtensionAPI): Promise<boolean> {
 }
 
 async function stillDue(ctx: ExtensionContext): Promise<boolean> {
-	const request = resolveManagedRequest(await readCachedState(), ctx.model);
-	const rule = request?.provider.sessionRotation;
+	const model = ctx.model;
+	if (!model) return false;
+	const rule = resolveManagedRequest(await readCachedState(), model)?.provider.sessionRotation;
 	if (!rule) return false;
-	return readRotationProgress(ctx.sessionManager.getSessionId()).some((row) => row.provider === ctx.model?.provider
-		&& row.scope === (rule.scope ?? "") && row.rule === rotationKey(rule) && row.used >= row.target);
+	const [row] = readRotationProgress(ctx.sessionManager.getSessionId(), { provider: model.provider, rule });
+	return !!row && row.used >= row.target;
 }
 
 export type BashObservation = { from: number; count: number; leaf: string | null };
@@ -123,6 +136,17 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 	let shutdown = false;
 	let bash: BashObservation | undefined;
 	registerSummaryRenderer(pi);
+
+	let nextCleanupAt = 0;
+	function cleanOldCounters(ctx: ExtensionContext) {
+		if (!ctx.hasUI || Date.now() < nextCleanupAt) return;
+		nextCleanupAt = Date.now() + 86_400_000;
+		try {
+			cleanRotationProgress(ctx.sessionManager.getSessionId(), false, 3);
+		} catch (error) {
+			ctx.ui.notify(t("自动清理旧请求计数失败：{error}", { error: formatUnknownError(error) }), "warning");
+		}
+	}
 
 	// [喵喵喵]: user_bash 没有结束事件。只观察 Pi 追加的记录，不能返回 operations 抢走其他扩展的执行器。
 	pi.on("user_bash", (_event, ctx) => {
@@ -180,6 +204,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 
 	pi.on("session_start", async (event, ctx) => {
 		withdraw();
+		cleanOldCounters(ctx);
 		if (event.reason !== "new") return;
 		// [喵喵喵]: 旧 pi 在切换后失效；只在新实例恢复本次 setup 记录的选择，不改全局默认值。
 		const entry = ctx.sessionManager.getEntries().find((item) => item.type === "custom" && item.customType === selectionEntry);
@@ -194,6 +219,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 	});
 
 	pi.on("turn_start", (_event, ctx) => {
+		cleanOldCounters(ctx);
 		if (panel && !offered && !replacing) finishHere(ctx);
 		pending = undefined;
 		turn = !offered && ctx.hasUI && ctx.signal && ctx.model?.api === "openai-responses"
@@ -307,6 +333,8 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 				if (interrupted() || !await canTransferSubagents(pi)) return;
 				if (interrupted() || busy(ctx) || !matches(ctx, handoff) || waitingForBash(ctx)) return;
 				const { provider, model, thinking } = handoff;
+				const { handoffCount, atLeast } = branchHandoffs(ctx.sessionManager);
+				const details = { handoffCount: handoffCount + 1, atLeast };
 				current.boundary(t("正在新建会话"), true);
 				replacing = true;
 				await ctx.newSession({
@@ -324,7 +352,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 						try {
 							// [喵喵喵]: 有插话时先存摘要，不触发推理。一次性提交按序合并的用户文本，让第一轮就能看到全部更正。
 							next.ui.notify(t("已新建会话，正在续接未完成任务。"), "info");
-							await next.sendMessage({ customType: summaryType, content: handoff.prompt, display: true }, { triggerTurn: count === 0 });
+							await next.sendMessage({ customType: summaryType, content: handoff.prompt, display: true, details }, { triggerTurn: count === 0 });
 							if (count) {
 								if (count > 1) next.ui.notify(t("已按顺序合并 {count} 条暂存消息。", { count }), "info");
 								await next.sendUserMessage(current.messages.join("\n\n"), { expandPromptTemplates: false });

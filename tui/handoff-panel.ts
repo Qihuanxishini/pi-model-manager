@@ -2,19 +2,20 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import * as native from "@earendil-works/pi-tui";
 import type { Component, EditorComponent, TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { isObjectRecord } from "../common.ts";
-import { t } from "../i18n.ts";
+import { t, type MessageKey } from "../i18n.ts";
 import { plainTerminalText } from "./ui-helpers.ts";
 
 export const summaryType = "pi-model-manager:handoff-summary";
 const widget = "pi-model-manager:handoff";
-const previewFields = [
-	{ key: "goal", label: "原始目标与范围" },
-	{ key: "constraints", label: "要求、禁令与已批准决策" },
-	{ key: "completed", label: "已完成动作与结果" },
-	{ key: "remaining", label: "未完成任务与阻塞" },
-	{ key: "subagents", label: "子代理状态" },
-	{ key: "next", label: "下一步已获授权动作" },
-] as const;
+export const handoffLabels = {
+	goal: "原始目标与范围",
+	constraints: "要求、禁令与已批准决策",
+	completed: "已完成动作与结果",
+	remaining: "未完成任务与阻塞",
+	subagents: "子代理状态",
+	next: "下一步已获授权动作",
+} as const satisfies Record<string, MessageKey>;
+const previewFields = new Map<string, MessageKey>(Object.entries(handoffLabels));
 const PREVIEW_BODY_LINES = 10;
 const MESSAGE_BODY_LINES = 18;
 const expandedMessageState = new WeakMap<object, { expanded: boolean; hostExpanded: boolean }>();
@@ -28,15 +29,15 @@ function safeSummaryText(value: string): string {
 	return value.split(/\r?\n/).map(plainTerminalText).join("\n");
 }
 
-function summaryFromArgs(args: unknown): string {
-	if (!isObjectRecord(args)) return t("摘要正在生成中");
-	const sections = previewFields.flatMap(({ key, label }) => {
-		const value = args[key];
-		return typeof value === "string" && value.trim()
-			? [`${t(label)}\n${safeSummaryText(value.trim())}`]
-			: [];
+type Section = { label?: MessageKey; value: string };
+
+function summaryFromArgs(args: unknown): Section[] {
+	if (!isObjectRecord(args)) return [];
+	// [喵喵喵]: 预览按实际流入顺序追加，否则后写入的字段可能一直藏在视口上方。
+	return Object.entries(args).flatMap(([key, value]) => {
+		const label = previewFields.get(key);
+		return label && typeof value === "string" && value.trim() ? [{ label, value }] : [];
 	});
-	return sections.join("\n\n") || t("摘要正在生成中");
 }
 
 function textContent(content: unknown): string {
@@ -50,33 +51,23 @@ function summaryFromMessage(content: unknown): string {
 	const source = textContent(content);
 	const separator = source.indexOf("\n\n");
 	const summary = separator >= 0 ? source.slice(separator + 2) : source;
-	return safeSummaryText(summary.trim()) || t("摘要正在生成中");
+	return summary.trim();
 }
 
-function fillLine(text: string, width: number, fill = " "): string {
-	const clipped = native.truncateToWidth(text, Math.max(0, width), "…");
-	return clipped + fill.repeat(Math.max(0, width - native.visibleWidth(clipped)));
+function sidePadding(width: number, outputPad: number): number {
+	return Math.min(Math.max(0, outputPad), Math.max(0, Math.floor((width - 4) / 2)));
 }
 
-function frameTop(title: string, width: number): string {
-	if (width < 3) return native.truncateToWidth(title, width, "…");
-	return `┌${fillLine(`─ ${title} `, width - 2, "─")}┐`;
-}
-
-function frameBody(text: string, width: number): string {
-	if (width < 3) return native.truncateToWidth(text, width, "…");
-	return `│${fillLine(text, width - 2)}│`;
-}
-
-function frameBottom(width: number): string {
-	if (width < 3) return "─".repeat(Math.max(0, width));
-	return `└${"─".repeat(width - 2)}┘`;
-}
-
-function outerPad(lines: readonly string[], width: number, padding: number): string[] {
-	const side = Math.min(Math.max(0, padding), Math.floor(Math.max(0, width - 1) / 2));
-	const contentWidth = Math.max(1, width - side * 2);
-	return lines.map((line) => `${" ".repeat(side)}${fillLine(line, contentWidth)}${" ".repeat(Math.max(0, width - side - contentWidth))}`);
+function frameTop(theme: Theme, width: number, title: string, position: string, section?: MessageKey): string {
+	const label = native.truncateToWidth(title, width - 4, "…");
+	const space = width - native.visibleWidth(label) - 4;
+	const hint = position && native.visibleWidth(position) + 5 <= space ? ` ${position} ─` : "";
+	const room = space - native.visibleWidth(hint);
+	const context = section ? ` · ${t(section)}` : "";
+	const subtitle = native.visibleWidth(context) + 2 <= room ? context : "";
+	const gap = room - native.visibleWidth(subtitle);
+	return theme.fg("borderMuted", "╭─ ") + theme.fg("accent", theme.bold(label)) + theme.fg("muted", subtitle)
+		+ theme.fg("borderMuted", gap ? ` ${"─".repeat(gap - 1)}` : "") + theme.fg("muted", hint) + theme.fg("borderMuted", "╮");
 }
 
 function centeredDivider(label: string, width: number): string {
@@ -87,80 +78,160 @@ function centeredDivider(label: string, width: number): string {
 	return `${"─".repeat(left)}${label}${"─".repeat(remaining - left)}`;
 }
 
-function nextScrollTop(current: number, delta: number, max: number): number {
-	return Math.max(0, Math.min(max, current + Math.trunc(delta)));
+export async function showRotationProgress(ctx: ExtensionContext, branch: string, progress: string[]): Promise<void> {
+	const seconds = 5;
+	const lines = [branch, ...progress].map(plainTerminalText);
+	const width = Math.min(60, Math.max(44, ...lines.map((line) => native.visibleWidth(line) + 4)));
+	await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+		const target = focused(tui);
+		const unsubscribe = ctx.ui.onTerminalInput((data) => {
+			if (native.isKeyRelease(data)) return;
+			const key = native.parseKey(data);
+			if (!key && data.startsWith("\x1b") && !data.startsWith("\x1b[200~")) return;
+			// [喵喵喵]: 只在原输入区消费关闭键。打字、粘贴或新弹出的对话框仍由 Pi 正常分发。
+			const consume = focused(tui) === target && (key === native.Key.escape || key === native.Key.enter);
+			done();
+			return { consume };
+		});
+		const timer = setTimeout(done, seconds * 1000);
+		return {
+			invalidate() {},
+			dispose() {
+				clearTimeout(timer);
+				unsubscribe();
+			},
+			render(columns) {
+				if (columns < 6) return lines.map((line) => native.truncateToWidth(line, columns, "…"));
+				const inner = columns - 4;
+				const edge = theme.fg("borderMuted", "│");
+				const rows = lines.flatMap((line, index) => native.wrapTextWithAnsi(line, inner).map((part) => {
+					const text = native.truncateToWidth(part, inner, "…", true);
+					return `${edge} ${index === 1 ? theme.bold(text) : text} ${edge}`;
+				}));
+				const hint = ` ${t("Esc / Enter 关闭")} `;
+				const label = native.visibleWidth(hint) <= columns - 2 ? hint : " Esc ";
+				const footer = centeredDivider(theme.fg("muted", label), columns - 2);
+				return [
+					frameTop(theme, columns, `↻ ${t("交接进度")}`, t("{seconds} 秒后关闭", { seconds })),
+					...rows,
+					theme.fg("borderMuted", `╰${footer}╯`),
+				];
+			},
+		};
+	}, { overlay: true, overlayOptions: { anchor: "center", width, maxHeight: "100%", nonCapturing: true } });
+}
+
+class SummaryViewport {
+	private sections: (Section & { body: native.Text })[] = [];
+	private scrollTop = 0;
+	private maxScroll = 0;
+
+	setSections(sections: Section[]): void {
+		this.sections = sections.map(({ label, value }, index) => {
+			const previous = this.sections[index];
+			if (previous && previous.label === label && previous.value === value) return previous;
+			return { label, value, body: new native.Text(safeSummaryText(value.trim()), 0, 0) };
+		});
+	}
+
+	invalidate(): void {
+		for (const section of this.sections) section.body.invalidate();
+	}
+
+	reset(): void {
+		this.scrollTop = this.maxScroll = 0;
+	}
+
+	render(width: number, outputPad: number, theme: Theme, title: string, limit: number): string[] {
+		if (width < 4) {
+			this.reset();
+			return [native.truncateToWidth(title, width, "…")];
+		}
+		const side = " ".repeat(sidePadding(width, outputPad));
+		const boxWidth = width - side.length * 2;
+		const inset = boxWidth >= 6 ? " " : "";
+		const columns = boxWidth - 2 - inset.length * 2;
+		const parts: { lines: readonly string[]; section?: MessageKey }[] = [];
+		for (const { label, body } of this.sections) {
+			if (label) parts.push({ lines: native.wrapTextWithAnsi(t(label), columns).map((line) => theme.fg("accent", line)) });
+			parts.push({ lines: body.render(columns), section: label });
+		}
+		if (!parts.length) parts.push({ lines: [theme.fg("muted", t("摘要正在生成中"))] });
+
+		const total = parts.reduce((sum, part) => sum + part.lines.length, 0);
+		const following = this.scrollTop === this.maxScroll;
+		this.maxScroll = Math.max(0, total - limit);
+		this.scrollTop = following ? this.maxScroll : Math.min(this.scrollTop, this.maxScroll);
+		const end = Math.min(total, this.scrollTop + limit);
+		const mode = this.scrollTop === this.maxScroll ? "↕" : t("回看");
+		const position = this.maxScroll ? `${mode} ${this.scrollTop + 1}–${end}/${total}` : "";
+		const lines: string[] = [];
+		const edge = theme.fg("borderMuted", "│");
+		let start = 0;
+		let context: MessageKey | undefined;
+		for (const { lines: part, section } of parts) {
+			if (start <= this.scrollTop && this.scrollTop < start + part.length) context = section;
+			for (let i = Math.max(0, this.scrollTop - start); i < part.length && start + i < end; i++) {
+				const line = native.truncateToWidth(part[i], columns, "…", true);
+				lines.push(`${edge}${inset}${line}${inset}${edge}`);
+			}
+			start += part.length;
+		}
+		lines.unshift(frameTop(theme, boxWidth, title, position, context));
+		lines.push(theme.fg("borderMuted", `╰${"─".repeat(boxWidth - 2)}╯`));
+		return lines.map((line) => side + line + side);
+	}
+
+	handleMouse(event: TuiMouseEvent): { handled: true; render: true } | undefined {
+		if (event.type !== "wheel" || !event.wheelDelta) return;
+		// [喵喵喵]: 只按上一帧的实际折行范围滚动；到边界不消费事件，让 Pi 继续滚动会话。
+		const next = Math.max(0, Math.min(this.maxScroll, this.scrollTop + Math.trunc(event.wheelDelta)));
+		if (next === this.scrollTop) return;
+		this.scrollTop = next;
+		return { handled: true, render: true };
+	}
 }
 
 class HandoffSummaryPreview implements Component {
-	private summary = "";
-	private readonly body = new native.Text("", 0, 0);
+	private readonly viewport = new SummaryViewport();
 	private theme: Theme;
 	private outputPad: number;
-	private scrollTop = 0;
-	private followingEnd = true;
 
 	constructor(args: unknown, theme: Theme, outputPad = 1) {
 		this.theme = theme;
 		this.outputPad = outputPad;
-		this.setArgs(args, theme, outputPad);
+		this.viewport.setSections(summaryFromArgs(args));
 	}
 
-	setArgs(args: unknown, theme: Theme, outputPad = this.outputPad): void {
-		const next = summaryFromArgs(args);
+	setArgs(args: unknown, theme: Theme, outputPad: number): void {
 		this.theme = theme;
 		this.outputPad = outputPad;
-		if (next === this.summary) return;
-		this.summary = next;
-		this.body.setText(next);
-		if (this.followingEnd) this.scrollTop = Number.MAX_SAFE_INTEGER;
+		this.viewport.setSections(summaryFromArgs(args));
 	}
 
 	invalidate(): void {
-		this.body.invalidate();
+		this.viewport.invalidate();
 	}
 
 	render(width: number): readonly string[] {
-		const totalWidth = Math.max(1, Math.floor(width));
-		const side = Math.min(Math.max(0, this.outputPad), Math.floor(Math.max(0, totalWidth - 1) / 2));
-		const boxWidth = Math.max(1, totalWidth - side * 2);
-		if (boxWidth < 3) return outerPad([this.theme.fg("muted", t("正在生成上下文交接文档"))], totalWidth, side);
-		const bodyWidth = Math.max(1, boxWidth - 2);
-		const allLines = [...this.body.render(bodyWidth)];
-		const visibleLines = Math.min(PREVIEW_BODY_LINES, Math.max(1, allLines.length));
-		const maxScroll = Math.max(0, allLines.length - visibleLines);
-		this.scrollTop = this.followingEnd ? maxScroll : Math.min(this.scrollTop, maxScroll);
-		const status = allLines.length > visibleLines ? this.theme.fg("dim", " · ↕") : "";
-		const title = this.theme.fg("accent", this.theme.bold(t("正在生成上下文交接文档"))) + status;
-		const lines = [frameTop(title, boxWidth)];
-		for (const line of allLines.slice(this.scrollTop, this.scrollTop + visibleLines)) lines.push(frameBody(line, boxWidth));
-		lines.push(frameBottom(boxWidth));
-		return outerPad(lines.map((line, index) => index === 0 ? this.theme.fg("muted", line) : index === lines.length - 1 ? this.theme.fg("muted", line) : line), totalWidth, side);
+		return this.viewport.render(width, this.outputPad, this.theme, t("交接摘要"), PREVIEW_BODY_LINES);
 	}
 
-	handleMouse(event: TuiMouseEvent): { handled: true; render?: boolean } | undefined {
-		if (event.type !== "wheel" || !event.wheelDelta) return undefined;
-		const allLines = this.body.render(Math.max(1, event.width - 2));
-		const visibleLines = Math.min(PREVIEW_BODY_LINES, Math.max(1, allLines.length));
-		const maxScroll = Math.max(0, allLines.length - visibleLines);
-		const next = nextScrollTop(this.scrollTop === Number.MAX_SAFE_INTEGER ? maxScroll : this.scrollTop, event.wheelDelta, maxScroll);
-		const moved = next !== (this.scrollTop === Number.MAX_SAFE_INTEGER ? maxScroll : this.scrollTop);
-		this.scrollTop = next;
-		this.followingEnd = next === maxScroll;
-		return { handled: true, render: moved };
+	handleMouse(event: TuiMouseEvent) {
+		return this.viewport.handleMouse(event);
 	}
 }
 
 class HandoffSummaryMessage implements Component {
-	private readonly body: native.Text;
+	private readonly viewport = new SummaryViewport();
 	private readonly theme: Theme;
 	private readonly outputPad: number;
 	private readonly onExpandedChange?: (expanded: boolean) => void;
 	private expanded: boolean;
-	private scrollTop = Number.MAX_SAFE_INTEGER;
-	private followingEnd = true;
 
 	constructor(content: unknown, expanded: boolean, outputPad: number, theme: Theme, onExpandedChange?: (expanded: boolean) => void) {
-		this.body = new native.Text(summaryFromMessage(content), 0, 0);
+		const value = summaryFromMessage(content);
+		this.viewport.setSections(value ? [{ value }] : []);
 		this.expanded = expanded;
 		this.outputPad = outputPad;
 		this.theme = theme;
@@ -168,45 +239,24 @@ class HandoffSummaryMessage implements Component {
 	}
 
 	invalidate(): void {
-		this.body.invalidate();
+		this.viewport.invalidate();
 	}
 
 	render(width: number): readonly string[] {
-		const totalWidth = Math.max(1, Math.floor(width));
-		const side = Math.min(Math.max(0, this.outputPad), Math.floor(Math.max(0, totalWidth - 1) / 2));
-		const contentWidth = Math.max(1, totalWidth - side * 2);
-		const arrow = this.expanded ? "︿" : "﹀";
-		const label = this.theme.fg("accent", this.theme.bold(` ${t("上下文摘要")} ${arrow} `));
-		const lines = [this.theme.fg("muted", centeredDivider(label, contentWidth))];
-		if (this.expanded && contentWidth >= 3) {
-			const bodyWidth = Math.max(1, contentWidth - 2);
-			const allLines = [...this.body.render(bodyWidth)];
-			const visibleLines = Math.min(MESSAGE_BODY_LINES, Math.max(1, allLines.length));
-			const maxScroll = Math.max(0, allLines.length - visibleLines);
-			this.scrollTop = this.followingEnd ? maxScroll : Math.min(this.scrollTop, maxScroll);
-			lines.push(this.theme.fg("muted", frameTop(this.theme.fg("accent", this.theme.bold(t("上一会话的交接摘要"))), contentWidth)));
-			for (const line of allLines.slice(this.scrollTop, this.scrollTop + visibleLines)) lines.push(frameBody(this.theme.fg("dim", line), contentWidth));
-			lines.push(this.theme.fg("muted", frameBottom(contentWidth)));
+		if (this.expanded) {
+			return this.viewport.render(width, this.outputPad, this.theme, `▾ ${t("上一会话的交接摘要")}`, MESSAGE_BODY_LINES);
 		}
-		return outerPad(lines, totalWidth, side);
+		const side = " ".repeat(sidePadding(width, this.outputPad));
+		const label = this.theme.fg("accent", this.theme.bold(` ▸ ${t("上下文摘要")} `));
+		return [side + this.theme.fg("borderMuted", centeredDivider(label, width - side.length * 2)) + side];
 	}
 
 	handleMouse(event: TuiMouseEvent): { handled: true; render?: boolean } | undefined {
-		if (event.type === "wheel" && this.expanded && event.wheelDelta) {
-			const allLines = this.body.render(Math.max(1, event.width - 2));
-			const visibleLines = Math.min(MESSAGE_BODY_LINES, Math.max(1, allLines.length));
-			const maxScroll = Math.max(0, allLines.length - visibleLines);
-			const next = nextScrollTop(this.scrollTop === Number.MAX_SAFE_INTEGER ? maxScroll : this.scrollTop, event.wheelDelta, maxScroll);
-			const moved = next !== (this.scrollTop === Number.MAX_SAFE_INTEGER ? maxScroll : this.scrollTop);
-			this.scrollTop = next;
-			this.followingEnd = next === maxScroll;
-			return { handled: true, render: moved };
-		}
+		if (event.type === "wheel" && this.expanded) return this.viewport.handleMouse(event);
 		if (event.type !== "click" || event.button !== "left") return undefined;
 		this.expanded = !this.expanded;
 		this.onExpandedChange?.(this.expanded);
-		this.followingEnd = true;
-		this.scrollTop = Number.MAX_SAFE_INTEGER;
+		this.viewport.reset();
 		return { handled: true };
 	}
 }
@@ -248,6 +298,20 @@ function textOf(editor: EditorComponent): string {
 	return editor.getExpandedText?.() ?? editor.getText();
 }
 
+function statusLine(theme: Theme, width: number, progress: string, stage: string, count: number): string {
+	const title = `↻ ${t("自动会话交接")} ${progress}`.trimEnd();
+	const short = `↻ ${progress}`.trimEnd();
+	const hints = `Enter ${t("暂存")}  Esc ${t("取消")}`;
+	const details = `${t("已暂存 {count} 条", { count })}  ${hints}`;
+	const label = native.visibleWidth(`${title}  ${stage}  ${details}`) <= width ? title : short;
+	const buffer = `Enter ${t("暂存")} (${count})`;
+	const right = [details, `${buffer}  Esc ${t("取消")}`].find((text) => native.visibleWidth(`${label}  ${stage}  ${text}`) <= width)
+		?? `${buffer} Esc`;
+	const available = width - native.visibleWidth(label) - native.visibleWidth(right) - 4;
+	const current = native.truncateToWidth(stage, available, "…", true);
+	return theme.fg("accent", theme.bold(label)) + `  ${current}  ` + theme.fg("muted", right);
+}
+
 export class HandoffPanel {
 	readonly messages: string[] = [];
 	cancelled = false;
@@ -272,10 +336,7 @@ export class HandoffPanel {
 				invalidate() {},
 				render: (width) => {
 					const stage = this.selector ? t("等待子代理接管选择") : this.stage;
-					const lines = [
-						theme.fg("accent", theme.bold(`↻ ${t("自动会话交接")} ${progress}`)) + ` · ${stage}`,
-						theme.fg("muted", t("已暂存 {count} 条 · Enter 暂存至新会话 · Esc 取消交接", { count: this.messages.length })),
-					];
+					const lines = [statusLine(theme, width, progress, stage, this.messages.length)];
 					if (this.commandHeld) lines.push(theme.fg("warning", t("命令仍在输入框，请在交接后执行。")));
 					if (this.selector && this.editor?.getText()) lines.push(`> ${plainTerminalText(this.editor.getText())}`);
 					return lines.map((line) => native.truncateToWidth(line, width, "…"));

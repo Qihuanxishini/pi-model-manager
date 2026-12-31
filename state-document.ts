@@ -69,15 +69,17 @@ export function getProviderDisplayName(providerId: string, provider: StoredProvi
 	return trimOrFallback(provider.name, providerId.replace(/^custom-/, ""));
 }
 
-export function getAuthStatusText(apiKey: string | undefined): string {
-	if (!apiKey) return "no apiKey";
-	if (isCommandConfigValue(apiKey)) return "command apiKey";
-	const envVarNames = getConfigValueEnvVarNames(apiKey);
-	if (envVarNames.length === 0) return "literal apiKey";
-	const missingNames = envVarNames.filter((name) => !process.env[name]);
-	if (missingNames.length > 0) return `env missing: ${missingNames.join(", ")}`;
-	const singleEnvVarName = getSingleConfigValueEnvVarName(apiKey);
-	return singleEnvVarName ? `env ${singleEnvVarName}` : `env template: ${envVarNames.join(", ")}`;
+export function getAuthStatus(apiKey: string | undefined): {
+	kind: "unset" | "command" | "key" | "missing" | "env" | "template";
+	variables?: string[];
+} {
+	if (!apiKey) return { kind: "unset" };
+	if (isCommandConfigValue(apiKey)) return { kind: "command" };
+	const variables = getConfigValueEnvVarNames(apiKey);
+	if (!variables.length) return { kind: "key" };
+	const missing = variables.filter((name) => !process.env[name]);
+	if (missing.length) return { kind: "missing", variables: missing };
+	return { kind: getSingleConfigValueEnvVarName(apiKey) ? "env" : "template", variables };
 }
 
 
@@ -97,7 +99,6 @@ export function createProviderDraft(api: ApiKind = "openai-responses"): Provider
 		customClientHeaders: {},
 		httpProxyEnabled: false,
 		httpProxyUrl: DEFAULT_PROVIDER_HTTP_PROXY_URL,
-		openAIResponsesAutoRecoveryEnabled: false,
 		sessionRotation: rotationDraft(),
 	};
 }
@@ -118,7 +119,6 @@ export function createProviderDraftFromStored(providerId: string, stored: Stored
 		customClientHeaders: cloneStringRecord(stored.customClientHeaders),
 		httpProxyEnabled: stored.httpProxyEnabled ?? false,
 		httpProxyUrl: stored.httpProxyUrl?.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL,
-		openAIResponsesAutoRecoveryEnabled: stored.openAIResponsesAutoRecoveryEnabled ?? false,
 		sessionRotation: rotationDraft(stored.sessionRotation),
 	};
 }
@@ -308,10 +308,6 @@ export function getProviderChangeWarnings(
 		&& getOpenAIChatCompatibilityMode(current.compat) !== (draft.openAIChatCompatibilityMode ?? "standard")) {
 		changes.push(t("协议兼容"));
 	}
-	if (draft.api === "openai-responses"
-		&& (current.openAIResponsesAutoRecoveryEnabled ?? false) !== (draft.openAIResponsesAutoRecoveryEnabled ?? false)) {
-		changes.push(t("跨资源自动恢复"));
-	}
 	if (rotationKey(current.sessionRotation) !== rotationKey(rotationFromDraft(draft))) changes.push(t("自动会话交接"));
 	if ((current.clientHeaderProfile ?? "recommended") !== draft.clientHeaderProfile
 		|| (current.requestHeaderProfileId ?? "") !== (draft.requestHeaderProfileId ?? ""))
@@ -368,11 +364,6 @@ function buildProviderFromDraft(
 	else delete next.httpProxyEnabled;
 	if (draft.httpProxyEnabled || httpProxyUrl !== DEFAULT_PROVIDER_HTTP_PROXY_URL) next.httpProxyUrl = httpProxyUrl;
 	else delete next.httpProxyUrl;
-	if (draft.api === "openai-responses" && draft.openAIResponsesAutoRecoveryEnabled) {
-		next.openAIResponsesAutoRecoveryEnabled = true;
-	} else {
-		delete next.openAIResponsesAutoRecoveryEnabled;
-	}
 	const rotation = rotationFromDraft(draft);
 	if (rotation) {
 		if (current?.sessionRotation?.scope) rotation.scope = current.sessionRotation.scope;

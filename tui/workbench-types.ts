@@ -26,6 +26,7 @@ export interface WorkbenchRow {
 	group?: string;
 	description?: string;
 	searchText?: string;
+	preview?: (width: number) => string;
 	format?: (width: number, theme: Theme) => string;
 	activate?: () => void | Promise<void>;
 	adjust?: (direction: -1 | 1) => void | Promise<void>;
@@ -57,6 +58,7 @@ interface WorkbenchAction {
 export interface WorkbenchPage {
 	id: string;
 	title: string;
+	titleMeta?: string;
 	summary?: string;
 	warning?: string;
 	dirty?: boolean;

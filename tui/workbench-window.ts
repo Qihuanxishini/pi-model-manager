@@ -16,6 +16,7 @@ interface Picker {
 	allowSave: boolean;
 	allowRefresh: boolean;
 	message?: string;
+	shortcuts?: string[];
 	subject?: string;
 	messageTone?: "warning" | "muted";
 	confirmMode?: boolean;
@@ -46,6 +47,19 @@ function fit(text: string, width: number): string {
 
 function matches(data: string, key: string): boolean { return native.matchesKey(data, key as native.KeyId); }
 
+function wrapShortcuts(items: string[], width: number): string[] {
+	const lines: string[] = [];
+	let line = "";
+	for (const item of items) {
+		const next = line ? `${line}  ${item}` : item;
+		if (line && native.visibleWidth(next) > width) {
+			lines.push(line);
+			line = item;
+		} else line = next;
+	}
+	if (line) lines.push(line);
+	return lines;
+}
 function rowDescription(row: WorkbenchRow | undefined): string | undefined {
 	return [row?.description, row?.options?.find((option) => option.id === row.selected)?.description].filter(Boolean).join("\n") || undefined;
 }
@@ -110,7 +124,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		title: string,
 		options: Choice[],
 		selected?: string,
-		settings: Partial<Pick<Picker, "message" | "subject" | "messageTone" | "confirmMode" | "searchable" | "rank" | "allowSave" | "allowRefresh">> = {},
+		settings: Partial<Pick<Picker, "message" | "shortcuts" | "subject" | "messageTone" | "confirmMode" | "searchable" | "rank" | "allowSave" | "allowRefresh">> = {},
 	): Promise<ChoiceResult | undefined> {
 		if (this.closed) return undefined;
 		return new Promise((resolve) => {
@@ -272,8 +286,9 @@ export class ModelManagerWindow implements Component, Focusable {
 			return;
 		}
 		if (matches(data, "?") || matches(data, "shift+/")) {
-			const message = [this.notice?.text, view.page.warning, rowDescription(list.selected), view.page.summary, this.hints(view).map(([key, label]) => `${key} ${label}`).join(" · ")].filter(Boolean).join("\n");
-			this.run(async () => { await this.choose(ui("详细信息", "Details"), [{ id: "back", label: ui("返回", "Back") }], "back", { message }); });
+			const message = [this.notice?.text, view.page.warning, rowDescription(list.selected), view.page.summary].filter(Boolean).join("\n");
+			const shortcuts = this.hints(view, list).map(([key, label]) => plain(`${key} ${label}`));
+			this.run(async () => { await this.choose(ui("详细信息", "Details"), [{ id: "back", label: ui("返回", "Back") }], "back", { message, shortcuts }); });
 			return;
 		}
 		const action = [...(list.selected?.actions ?? []), ...view.page.actions].find((action) => matches(data, action.key) || matches(data, `shift+${action.key}`));
@@ -316,7 +331,7 @@ export class ModelManagerWindow implements Component, Focusable {
 			else finish();
 			return;
 		}
-		if ((picker.message || picker.subject) && (matches(data, "pageUp") || matches(data, "pageDown"))) {
+		if ((picker.message || picker.subject || picker.shortcuts) && (matches(data, "pageUp") || matches(data, "pageDown"))) {
 			picker.messageOffset = Math.max(0, picker.messageOffset + (matches(data, "pageUp") ? -1 : 1) * picker.messageHeight);
 			return;
 		}
@@ -349,7 +364,9 @@ export class ModelManagerWindow implements Component, Focusable {
 			this.searchInput.focused = this.focused && this.searching;
 			lines.push(this.searching ? this.searchInput.render(width)[0]! : this.theme.fg("muted", `/ ${plain(state.query)}`));
 		}
-		if (view.page.tableHeader && height - lines.length > 2) lines.push(this.theme.bold(this.theme.fg("text", view.page.tableHeader(width))));
+		if (view.page.tableHeader && height - lines.length > 2 && (rows.length || view.page.id !== "providers")) {
+			lines.push(this.theme.bold(this.theme.fg(view.page.id === "providers" ? "muted" : "text", view.page.tableHeader(width))));
+		}
 		const items: ({ row: WorkbenchRow; id: string } | { group: string; id?: undefined })[] = [];
 		let group: string | undefined;
 		for (const row of rows) {
@@ -431,10 +448,10 @@ export class ModelManagerWindow implements Component, Focusable {
 			return lines;
 		}
 		const messageText = picker.message && native.visibleWidth(plain(picker.title)) > safeWidth - 3 ? `${picker.title}\n${picker.message}` : picker.message;
-		if (!messageText) return lines;
-		for (const raw of messageText.split("\n")) {
+		for (const raw of messageText ? messageText.split("\n") : []) {
 			for (const wrapped of native.wrapTextWithAnsi(plain(raw), safeWidth)) lines.push(paintBody(wrapped));
 		}
+		if (picker.shortcuts) lines.push(...wrapShortcuts(picker.shortcuts, safeWidth));
 		return lines;
 	}
 
@@ -512,10 +529,33 @@ export class ModelManagerWindow implements Component, Focusable {
 		}
 		if (this.busy) return this.busy.abort ? [["Esc", ui("取消", "Cancel")]] : [];
 		if (this.searching) return [["↑↓", ui("选择", "Select")], ["Enter", ui("进入", "Open")], ["Tab", ui("回列表", "List")], ["Esc", ui("清空搜索", "Clear search")]];
+		if (view.page.id === "providers") {
+			const hints: [string, string][] = [];
+			if (list.selected) hints.push(["↑↓", ui("选择", "Select")], ["Enter", view.page.enterLabel ?? ui("进入", "Open")]);
+			for (const action of view.page.actions) {
+				if (list.selected || !action.requiresSelection) hints.push([action.key.toUpperCase(), action.label]);
+			}
+			if (view.page.rows.length) hints.push(["/", ui("搜索", "Search")]);
+			hints.push(["?", ui("详情", "Details")], ["Esc", list.state.query ? ui("清空搜索", "Clear search") : ui("退出", "Exit")]);
+			return hints;
+		}
 		const backLabel = list.state.query ? ui("清空搜索", "Clear search") : view.page.dirty ? ui("放弃并返回", "Discard & back") : ui("返回", "Back");
 		return [["↑↓", ui("选择", "Select")], ["Enter", view.page.enterLabel ?? ui("编辑", "Edit")], ...(list.selected?.adjust ? [["←→", ui("切换", "Adjust")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ...[...(list.selected?.actions ?? []), ...view.page.actions].map((action): [string, string] => [action.key.toUpperCase(), action.label]), ...(view.page.searchable ? [["/", ui("搜索", "Search")] as [string, string]] : []), ["Esc", backLabel], ["?", ui("详情", "Details")]];
 	}
 
+	private providerShortcuts(hints: [string, string][], width: number): string[] {
+		// [喵喵喵]: 仅收起底栏提示，详情仍从完整的操作列表生成。按键和标签不拆行。
+		let visible = hints;
+		for (const hide of [["D", "L"], ["H"], ["↑↓"], ["E"], ["/"], ["N"], ["Enter"]]) {
+			if (native.visibleWidth(visible.map((hint) => hint.join(" ")).join("  ")) <= width) break;
+			visible = visible.filter(([key]) => !hide.includes(key));
+		}
+		const items = visible.map(([key, label]) => {
+			const text = key === "?" && visible.length < hints.length ? ui("更多", "More") : label;
+			return `${this.theme.bold(this.theme.fg(key === "D" ? "error" : "accent", key))} ${this.theme.fg("muted", text)}`;
+		});
+		return wrapShortcuts(items, width);
+	}
 	render(width: number): string[] {
 		const view = this.getView();
 		const height = Math.max(1, Math.min(32, this.tui.terminal.rows - 2));
@@ -523,23 +563,27 @@ export class ModelManagerWindow implements Component, Focusable {
 		if (this.tooSmall) return [native.truncateToWidth(ui("请放大终端 · Esc 返回", "Enlarge terminal · Esc back"), width)];
 		const inner = width - 4;
 		const confirming = this.picker?.confirmMode;
+		const home = !this.picker && !this.busy && view.page.id === "providers";
 		const titlePrefix = confirming ? "⚠ " : "";
 		const title = `${titlePrefix}${plain(this.picker?.title ?? `${ui("模型管理", "Model manager")} / ${view.page.title}${this.editing?.multiline ? ` / ${this.editing.row.label}` : ""}`)}`;
 		const dirty = !this.picker && (view.page.dirty || this.hasPendingInput()) ? this.theme.fg("warning", ui("  ● 未保存", "  ● Unsaved")) : "";
-		const heading = native.truncateToWidth(` ${title}`, Math.max(1, width - 3 - native.visibleWidth(dirty))) + dirty + " ";
+		const meta = !this.picker && view.page.titleMeta ? `   ${plain(view.page.titleMeta)}` : "";
+		const heading = this.theme.bold(this.theme.fg(confirming ? "error" : "accent", native.truncateToWidth(` ${title}`, width - 3 - native.visibleWidth(dirty))))
+			+ (meta && native.visibleWidth(` ${title}${meta}${dirty}`) <= width - 3 ? this.theme.fg("muted", meta) : "") + dirty + " ";
 		const borderColor = confirming ? "error" : "borderMuted";
-		const titleColor = confirming ? "error" : "accent";
 		const border = (text: string) => this.theme.fg(borderColor, text);
-		const lines = [border("╭") + this.theme.bold(this.theme.fg(titleColor, heading)) + border("─".repeat(Math.max(0, width - 2 - native.visibleWidth(heading)))) + border("╮")];
+		const lines = [border("╭") + heading + border("─".repeat(Math.max(0, width - 2 - native.visibleWidth(heading)))) + border("╮")];
 		const frame = (line: string) => border("│ ") + fit(line, inner) + border(" │");
 		const list = this.currentRows(view);
 		const message = this.picker ? this.pickerMessageLines(this.picker, inner) : [];
 		const hints = this.hints(view, list, message.length > 3);
-		let footer = native.wrapTextWithAnsi(hints.map(([key, label]) => `${this.theme.bold(this.theme.fg("accent", key))} ${this.theme.fg("text", label)}`).join("  "), inner);
+		const items = () => hints.map(([key, label]) => `${this.theme.bold(this.theme.fg("accent", key))} ${this.theme.fg(home ? "muted" : "text", label)}`);
+		let footer = home ? this.searching ? wrapShortcuts(items(), inner) : this.providerShortcuts(hints, inner)
+			: native.wrapTextWithAnsi(items().join("  "), inner);
 		if (footer.length > Math.max(2, Math.floor(height / 3))) footer = native.wrapTextWithAnsi(this.theme.bold(this.theme.fg("accent", hints.map(([key]) => key).join("  "))), inner);
 		const selected = list.selected;
-		const description = this.editing?.error ?? this.notice?.summary ?? this.notice?.text ?? view.page.warning ?? rowDescription(selected) ?? view.page.summary;
-		const detailLimit = height >= 16 ? 2 : this.notice || this.editing?.error || view.page.warning ? 1 : 0;
+		const description = this.editing?.error ?? this.notice?.summary ?? this.notice?.text ?? view.page.warning ?? selected?.preview?.(inner) ?? rowDescription(selected) ?? view.page.summary;
+		const detailLimit = height >= 16 ? 2 : this.notice || this.editing?.error || view.page.warning || (home && height >= 10) ? 1 : 0;
 		const detail = !this.picker && !this.busy && description ? description.split("\n").flatMap((line) => native.wrapTextWithAnsi(plain(line), inner)).slice(0, detailLimit) : [];
 		this.bodyHeight = Math.max(1, height - 3 - footer.length - detail.length);
 		let body: string[];
@@ -548,13 +592,14 @@ export class ModelManagerWindow implements Component, Focusable {
 		else if (this.editing?.multiline) body = this.editingLines(inner, this.bodyHeight);
 		else body = this.listLines(view, list, inner, this.bodyHeight);
 		const minBodyHeight = this.picker
-			? Math.min(this.bodyHeight, this.picker.message || this.picker.subject ? 7 : 8)
-			: this.busy ? Math.min(this.bodyHeight, 5) : Math.min(this.bodyHeight, 8);
+			? Math.min(this.bodyHeight, message.length ? 7 : 8)
+			: this.busy ? Math.min(this.bodyHeight, 5) : Math.min(this.bodyHeight, home ? body.length + 1 : 8);
 		const visibleBody = body.slice(0, this.bodyHeight);
 		while (visibleBody.length < minBodyHeight) visibleBody.push("");
 		for (const line of visibleBody) lines.push(frame(line));
 		lines.push(border(`├${"─".repeat(width - 2)}┤`));
-		for (const line of detail) lines.push(frame(this.theme.fg(this.editing?.error || this.notice?.error ? "error" : this.notice ? "success" : view.page.warning ? "warning" : "text", line)));
+		const detailColor = this.editing?.error || this.notice?.error ? "error" : this.notice ? "success" : view.page.warning ? "warning" : home ? "muted" : "text";
+		for (const line of detail) lines.push(frame(this.theme.fg(detailColor, line)));
 		for (const line of footer) lines.push(frame(line));
 		lines.push(border(`╰${"─".repeat(width - 2)}╯`));
 		return lines;

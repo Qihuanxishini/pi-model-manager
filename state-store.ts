@@ -216,9 +216,6 @@ async function buildStoredProviderFromModelsJson(
 	}
 	if (managed && providerMetadata?.httpProxyEnabled !== undefined) provider.httpProxyEnabled = providerMetadata.httpProxyEnabled;
 	if (managed && providerMetadata?.httpProxyUrl !== undefined) provider.httpProxyUrl = providerMetadata.httpProxyUrl;
-	if (managed && providerMetadata?.openAIResponsesAutoRecoveryEnabled !== undefined) {
-		provider.openAIResponsesAutoRecoveryEnabled = providerMetadata.openAIResponsesAutoRecoveryEnabled;
-	}
 	if (managed && provider.api === "openai-responses" && providerMetadata?.sessionRotation) {
 		provider.sessionRotation = cloneJson(providerMetadata.sessionRotation);
 	}

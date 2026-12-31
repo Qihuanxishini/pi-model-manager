@@ -2,12 +2,12 @@ import { isObjectRecord } from "../common.ts";
 import { t } from "../i18n.ts";
 import { getClientHeaderProfileLabel } from "../presets/client-headers.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
-import { getAuthStatusText, getProviderChangeWarnings, getProviderDisplayName } from "../state-document.ts";
+import { getProviderChangeWarnings, getProviderDisplayName } from "../state-document.ts";
 import type { BuiltInClientHeaderProfileId, ModelDraft, ProviderDraft, RequestHeaderProfileDraft, StateDocument } from "../types.ts";
 import {
 	formatApiShort, formatHeaderProfileListHeader, formatHeaderProfileListRow,
 	formatModelListHeader, formatModelListRow, formatModelSummaryLine, getModelColumnWidths, hasFastColumn,
-	formatProviderEndpointLine, formatProviderListHeader, formatProviderListRow, formatProviderSummaryLine,
+	formatProviderDetails, formatProviderListHeader, formatProviderListRow, formatProviderPreview, formatProviderSummaryLine,
 } from "./ui-helpers.ts";
 import { modelFields, providerFields } from "./workbench-fields.ts";
 import { BUILTIN_HEADERS, headerFields, headerJsonField, NEW_HEADER_ROW } from "./workbench-headers.ts";
@@ -33,22 +33,25 @@ export function buildProvidersPage(
 	const modelCount = ids.reduce((count, id) => count + state.providers[id]!.models.length, 0);
 	return {
 		id: "providers", back: actions.back,
-		title: `${t("接入")} (${ids.length}) · ${modelCount} ${t("模型")}`,
-		enterLabel: t("进入"), searchable: true,
+		title: ui("接入", "Providers"),
+		titleMeta: ui(`${ids.length} 个接入 · ${modelCount} 个模型`, `${ids.length} provider${ids.length === 1 ? "" : "s"} · ${modelCount} model${modelCount === 1 ? "" : "s"}`),
+		enterLabel: t("模型"), searchable: true,
 		empty: ui("暂无接入 · 按 N 新建", "No providers · Press N to create one"),
 		tableHeader: formatProviderListHeader,
 		rows: ids.map((id) => {
 			const provider = state.providers[id]!;
+			const name = getProviderDisplayName(id, provider);
 			return {
 				id, label: id, searchText: `${id} ${provider.name ?? ""} ${formatApiShort(provider.api)} ${redactUrlForDisplay(provider.baseUrl)}`,
 				format: (width, theme) => formatProviderListRow(id, provider, width, theme),
-				description: `${formatProviderEndpointLine(provider)}\n${id} · ${getProviderDisplayName(id, provider)} · ${formatProviderSummaryLine(provider, state.requestHeaderProfiles)}\n${t("认证")}: ${getAuthStatusText(provider.apiKey)}`,
+				preview: (width) => formatProviderPreview(provider, state.requestHeaderProfiles, width),
+				description: `${name === id ? id : `${id} · ${name}`}\n${formatProviderDetails(provider, state.requestHeaderProfiles)}`,
 				activate: () => actions.enter(id),
 			};
 		}),
 		actions: [
-			{ key: "n", label: t("新建接入"), run: actions.create },
-			{ key: "e", label: t("编辑接入"), requiresSelection: true, run: actions.editSelected },
+			{ key: "n", label: ui("新建", "New"), run: actions.create },
+			{ key: "e", label: ui("编辑", "Edit"), requiresSelection: true, run: actions.editSelected },
 			{ key: "d", label: t("删除"), requiresSelection: true, run: actions.removeSelected },
 			{ key: "h", label: t("请求头"), run: actions.headers },
 			{ key: "l", label: ui("语言", "Language"), run: actions.language },

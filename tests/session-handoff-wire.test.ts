@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 
 const real = process.env.PI_MODEL_MANAGER_REAL_RUNTIME === "1";
 
@@ -182,6 +184,52 @@ test("真实 Pi：工具收尾后交接，切换被否决时保留原会话，�
 		else process.env.PI_CODING_AGENT_DIR = previous;
 		await rm(agentDir, { recursive: true });
 	}
+});
+
+test("交接预览按流入顺序跟随末尾，回看不跳行，滚轮到边界后交还会话", { skip: !real }, async () => {
+	const { handoffCall, registerSummaryRenderer } = await import("../tui/handoff-panel.ts");
+	const theme = { fg: (_key: string, text: string) => text, bold: (text: string) => text } as Theme;
+	const wheel = (view: Component, wheelDelta: number, width = 40) => view.handleMouse?.({ type: "wheel", width, y: 2, wheelDelta } as TuiMouseEvent);
+	const lines = Array.from({ length: 28 }, (_, i) => `记录 #${i + 1};`).join("\n");
+	const context = { outputPad: 4 };
+	const preview = handoffCall({ remaining: "短摘要" }, theme, context);
+	preview.render(40);
+	assert.equal(wheel(preview, -1), undefined);
+	const update = (goal: string) => {
+		const view = handoffCall({ remaining: lines, goal, extra: "非摘要内容" }, theme, { ...context, lastComponent: preview });
+		assert.equal(view, preview);
+		return view.render(40).join("\n");
+	};
+	const end = update("后写入的目标");
+	assert.match(end, /后写入的目标/);
+	assert.doesNotMatch(end, /非摘要内容/);
+	assert.equal(wheel(preview, 1), undefined);
+	assert.ok(wheel(preview, -3)?.handled);
+	const reading = () => preview.render(40).filter((line) => line.includes("记录 #"));
+	const before = reading();
+	assert.ok(before.length > 0);
+	update("后写入的目标\n继续生成");
+	assert.deepEqual(reading(), before);
+	assert.ok(wheel(preview, -100)?.handled);
+	assert.match(preview.render(40).join("\n"), /记录 #1;/);
+	assert.equal(wheel(preview, -1), undefined);
+	assert.ok(wheel(preview, 100)?.handled);
+	assert.match(update("后写入的目标\n继续生成\n最新行"), /最新行/);
+	assert.equal(wheel(preview, 1), undefined);
+
+	let summary!: Component;
+	registerSummaryRenderer({ registerMessageRenderer(_type, render) {
+		summary = render({ content: `说明\n\n${"abcdefghij".repeat(100)}末尾` } as any, { ...context, expanded: false } as any, theme)!;
+	} } as Parameters<typeof registerSummaryRenderer>[0]);
+	assert.equal(summary.render(40).length, 1);
+	assert.equal(wheel(summary, 1), undefined);
+	assert.ok(summary.handleMouse?.({ type: "click", button: "left" } as TuiMouseEvent)?.handled);
+	for (const width of [52, 26, 40]) {
+		assert.match(summary.render(width).join("\n"), /末尾/);
+		assert.equal(wheel(summary, 1, width), undefined, "滚轮必须使用实际排版的行数，不能忽略 outputPad 重新折行");
+	}
+	assert.ok(wheel(summary, -100)?.handled);
+	assert.equal(wheel(summary, -1), undefined);
 });
 
 test("接管选择框：普通中英文交给编辑器，有文字的回车不选择 Stay here，空回车和 Esc 仍交给原选择框", { skip: !real }, async () => {

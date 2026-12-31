@@ -147,19 +147,23 @@ export async function beginRotation(turn: RotationTurn, provider: string, rule: 
 	}
 }
 
-export function readRotationProgress(sessionId: string): Progress[] {
+export function readRotationProgress(sessionId: string, active?: { provider: string; rule: SessionRotation }): Progress[] {
 	if (!existsSync(databasePath)) return [];
-	return withDatabase((db) => db.prepare("SELECT * FROM progress WHERE session = ?").all(sessionKey(sessionId)) as unknown as Progress[]);
+	const session = sessionKey(sessionId);
+	const query = "SELECT * FROM progress WHERE session = ?";
+	return withDatabase((db) => (active
+		? db.prepare(`${query} AND provider = ? AND scope = ? AND rule = ?`).all(session, active.provider, active.rule.scope ?? "", rotationKey(active.rule))
+		: db.prepare(query).all(session)) as unknown as Progress[]);
 }
 
-export function cleanRotationProgress(sessionId: string, all: boolean): number {
+export function cleanRotationProgress(sessionId: string, all: boolean, retentionDays = 30): number {
 	if (!existsSync(databasePath)) return 0;
 	return withDatabase((db) => {
 		db.exec("BEGIN IMMEDIATE");
 		releaseExitedProcesses(db);
 		const deleted = db.prepare(`DELETE FROM progress WHERE (? OR (session <> ? AND updated < ?))
 			AND NOT EXISTS (SELECT 1 FROM pending WHERE pending.session = progress.session AND pending.provider = progress.provider)`)
-			.run(Number(all), sessionKey(sessionId), Date.now() - 30 * 86400000);
+			.run(Number(all), sessionKey(sessionId), Date.now() - retentionDays * 86_400_000);
 		db.exec("COMMIT");
 		return Number(deleted.changes);
 	});
