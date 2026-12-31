@@ -7,7 +7,7 @@ import type { BuiltInClientHeaderProfileId, ModelDraft, ProviderDraft, RequestHe
 import {
 	formatApiShort, formatHeaderProfileListHeader, formatHeaderProfileListRow,
 	formatModelListHeader, formatModelListRow, formatModelSummaryLine, getModelColumnWidths, hasFastColumn,
-	formatProviderDetails, formatProviderListHeader, formatProviderListRow, formatProviderPreview, formatProviderSummaryLine,
+	formatProviderDetails, formatProviderListHeader, formatProviderListRow, formatProviderPreview, formatProviderSummaryLine, getProviderIdColumnWidth,
 } from "./ui-helpers.ts";
 import { modelFields, providerFields } from "./workbench-fields.ts";
 import { BUILTIN_HEADERS, headerFields, headerJsonField, NEW_HEADER_ROW } from "./workbench-headers.ts";
@@ -31,20 +31,21 @@ export function buildProvidersPage(
 ): WorkbenchPage {
 	const ids = Object.keys(state.providers).filter((id) => !builtins.has(id)).sort((a, b) => a.localeCompare(b));
 	const modelCount = ids.reduce((count, id) => count + state.providers[id]!.models.length, 0);
+	const idWidth = getProviderIdColumnWidth(ids);
 	return {
 		id: "providers", back: actions.back,
 		title: ui("接入", "Providers"),
 		titleMeta: ui(`${ids.length} 个接入 · ${modelCount} 个模型`, `${ids.length} provider${ids.length === 1 ? "" : "s"} · ${modelCount} model${modelCount === 1 ? "" : "s"}`),
 		enterLabel: t("模型"), searchable: true,
 		empty: ui("暂无接入 · 按 N 新建", "No providers · Press N to create one"),
-		tableHeader: formatProviderListHeader,
+		tableHeader: (width) => formatProviderListHeader(width, idWidth),
 		rows: ids.map((id) => {
 			const provider = state.providers[id]!;
 			const name = getProviderDisplayName(id, provider);
 			return {
 				id, label: id, searchText: `${id} ${provider.name ?? ""} ${formatApiShort(provider.api)} ${redactUrlForDisplay(provider.baseUrl)}`,
-				format: (width, theme) => formatProviderListRow(id, provider, width, theme),
-				preview: (width) => formatProviderPreview(provider, state.requestHeaderProfiles, width),
+				format: (width, theme) => formatProviderListRow(id, provider, width, theme, idWidth),
+				preview: (width) => formatProviderPreview(provider, state.requestHeaderProfiles, width, idWidth),
 				description: `${name === id ? id : `${id} · ${name}`}\n${formatProviderDetails(provider, state.requestHeaderProfiles)}`,
 				activate: () => actions.enter(id),
 			};

@@ -135,10 +135,17 @@ export function formatProviderDetails(provider: StoredProvider, profiles: Record
 	].join("\n");
 }
 
-function getProviderListColumns(providerId: string, provider: StoredProvider | undefined, availableWidth: number) {
+export function getProviderIdColumnWidth(providerIds: readonly string[]): number {
+	const header = `${t("接入")} ID`;
+	let width = visibleWidth(plainTerminalText(header));
+	for (const id of providerIds) width = Math.max(width, visibleWidth(plainTerminalText(id)));
+	return Math.min(28, Math.max(8, width));
+}
+
+function getProviderListColumns(providerId: string, provider: StoredProvider | undefined, availableWidth: number, idWidth?: number) {
 	const displayName = provider ? getProviderDisplayName(providerId, provider) : t("名称");
 	const sameName = provider && displayName === providerId;
-	const id: FixedColumn = { text: provider ? providerId : `${t("接入")} ID`, width: 16 };
+	const id: FixedColumn = { text: provider ? providerId : `${t("接入")} ID`, width: idWidth ?? 16 };
 	const name: FixedColumn = { text: sameName ? "—" : displayName, width: 14, color: sameName ? "dim" : undefined };
 	const api: FixedColumn = { text: provider ? formatApiShort(provider.api) : ui("协议", "Protocol"), width: 9 };
 	const models: FixedColumn = { text: provider ? String(provider.models.length) : ui("模型数", "Models"), width: 6, align: "right" };
@@ -152,17 +159,15 @@ function getProviderListColumns(providerId: string, provider: StoredProvider | u
 		columns.splice(columns.indexOf(column), 1);
 	}
 	const remaining = availableWidth - totalWidth();
-	if (columns.includes(endpoint)) {
-		const idExtra = Math.min(12, Math.floor(remaining / 3));
-		id.width += idExtra;
-		endpoint.width += remaining - idExtra;
-	} else id.width = Math.max(0, id.width + remaining);
+	if (columns.includes(endpoint)) endpoint.width += Math.max(0, remaining);
+	else if (remaining < 0) id.width = Math.max(0, id.width + remaining);
+	return { columns, hasEndpoint: columns.includes(endpoint) };
 	return { columns, hasEndpoint: columns.includes(endpoint) };
 }
 
-export function formatProviderPreview(provider: StoredProvider, profiles: Record<string, StoredRequestHeaderProfile>, width: number): string {
+export function formatProviderPreview(provider: StoredProvider, profiles: Record<string, StoredRequestHeaderProfile>, width: number, idWidth?: number): string {
 	const headers = `${t("请求头")} ${formatProviderHeaderProfile(provider, profiles)}`;
-	const { hasEndpoint } = getProviderListColumns("", undefined, width - 2);
+	const { hasEndpoint } = getProviderListColumns("", undefined, width - 2, idWidth);
 	const separator = "  ·  ";
 	if (hasEndpoint) {
 		const auth = authHeaderLabel(provider);
@@ -173,12 +178,12 @@ export function formatProviderPreview(provider: StoredProvider, profiles: Record
 	const right = clipPlain(headers, width - visibleWidth(separator) - 20);
 	return `${clipPlain(url, width - visibleWidth(separator + right))}${separator}${right}`;
 }
-export function formatProviderListHeader(menuWidth: number): string {
-	return formatTableHeader(joinFixedColumns(getProviderListColumns("", undefined, Math.max(0, menuWidth - 2)).columns));
+export function formatProviderListHeader(menuWidth: number, idWidth?: number): string {
+	return formatTableHeader(joinFixedColumns(getProviderListColumns("", undefined, Math.max(0, menuWidth - 2), idWidth).columns));
 }
 
-export function formatProviderListRow(providerId: string, provider: StoredProvider, availableWidth: number, theme: Theme): string {
-	return joinFixedColumns(getProviderListColumns(providerId, provider, availableWidth).columns, theme);
+export function formatProviderListRow(providerId: string, provider: StoredProvider, availableWidth: number, theme: Theme, idWidth?: number): string {
+	return joinFixedColumns(getProviderListColumns(providerId, provider, availableWidth, idWidth).columns, theme);
 }
 
 function getHeaderProfileColumns(id: string, profile: StoredRequestHeaderProfile | undefined, usage: number, availableWidth: number): FixedColumn[] {
