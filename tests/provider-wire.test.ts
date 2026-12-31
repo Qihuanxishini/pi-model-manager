@@ -87,13 +87,19 @@ test("真实 Pi：保存模型按重启目录核对 enabledModels，区分同名
 	await writeFile(settingsPath, JSON.stringify({ enabledModels: patterns }));
 	t.after(() => rm(settingsPath));
 	const load = () => ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false });
-	const ctx = { cwd: agentDir, modelRegistry: new ModelRegistry(await load()) } as any;
+	const cwd = resolve(agentDir, "untrusted-project");
+	const projectSettings = resolve(cwd, ".pi", "settings.json");
+	await mkdir(resolve(cwd, ".pi"), { recursive: true });
+	const projectSource = JSON.stringify({ enabledModels: ["gateway/seed"] });
+	await writeFile(projectSettings, projectSource);
+	const ctx = { cwd, isProjectTrusted: () => false, modelRegistry: new ModelRegistry(await load()) } as any;
 	for (const modelId of ["origin/gpt-5", "model[1m]", "model1", "other-id"]) {
 		const baseline = await readState();
 		const draft = { ...createModelDraftForStoredProvider("gateway", baseline.providers.gateway!), modelId };
 		const result = await saveModelConfiguration({} as any, ctx, draft, undefined, baseline);
 		assert.deepEqual(result.warnings, []);
 	}
+	assert.equal(await readFile(projectSettings, "utf8"), projectSource);
 	const saved = JSON.parse(await readFile(settingsPath, "utf8")).enabledModels;
 	assert.deepEqual(saved, [...patterns, "gateway/origin/gpt-5", "gateway/model1"]);
 	const { scopedModels } = await resolveModelScopeWithDiagnostics(saved, await load());
@@ -103,6 +109,11 @@ test("真实 Pi：保存模型按重启目录核对 enabledModels，区分同名
 	const verification = await verifyNativeModelAvailable(ctx, "gateway", "origin/gpt-5", await load());
 	assert.equal(verification.ok, false);
 	assert.match(verification.warnings.join("\n"), /enabledModels/);
+	await writeFile(projectSettings, "{broken");
+	const trusted = { ...ctx, isProjectTrusted: () => true };
+	const invalid = await verifyNativeModelAvailable(trusted, "gateway", "origin/gpt-5", await load());
+	assert.match(invalid.warnings.join("\n"), /enabledModels 校验失败/);
+	assert.doesNotMatch(invalid.warnings.join("\n"), /registry 校验失败/);
 });
 
 test("真实 Pi：原生接入先添加再删除协议来源，保留连接且不继承目标覆盖项", { skip: !realRuntime, timeout: 15_000 }, async () => {
@@ -114,7 +125,7 @@ test("真实 Pi：原生接入先添加再删除协议来源，保留连接且�
 	const modelOverrides = { occupied: { reasoning: false, maxTokens: 1000 } };
 	await writeFile(modelsPath, JSON.stringify({ providers: { fixture: { models: [old], modelOverrides } } }));
 	const runtime = await ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false });
-	const ctx = { cwd: agentDir, modelRegistry: runtime } as any;
+	const ctx = { cwd: agentDir, isProjectTrusted: () => true, modelRegistry: runtime } as any;
 	const baseline = await readState();
 	const draft = { ...createModelDraftForStoredProvider("fixture", baseline.providers.fixture!), modelId: "solo", maxTokens: 32000 };
 	await saveModelConfiguration({} as any, ctx, draft, undefined, baseline);

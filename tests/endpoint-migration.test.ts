@@ -11,7 +11,7 @@ const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
 const { readState, buildStateDocumentFromModelsJson } = await import("../state-store.ts");
 const { buildSynchronizedModelsDocument } = await import("../models-json-sync.ts");
 const { syncManagedThinkingMaps, persistManagedConfiguration } = await import("../configuration-persistence.ts");
-const { createProviderDraftFromStored, upsertProviderInDocument } = await import("../state-document.ts");
+const { createProviderDraftFromStored, getProviderChangeWarnings, upsertProviderInDocument } = await import("../state-document.ts");
 const { appendUrlPath, resolveRuntimeBaseUrl } = await import("../runtime-base-url.ts");
 
 beforeEach(async () => {
@@ -127,10 +127,13 @@ test("首次接管后再改接入地址，只让未指定端点的模型跟随",
 	] } } };
 	const original = await buildStateDocumentFromModelsJson(source, createEmptyMetadata());
 	const draft = createProviderDraftFromStored("managed", original.providers.managed!);
+	assert.doesNotMatch(getProviderChangeWarnings(original.providers.managed!, draft).join("\n"), /Base URL/);
 	const adopted = upsertProviderInDocument(original, "managed", draft);
 	const native = buildSynchronizedModelsDocument(adopted, source);
 	const loaded = await buildStateDocumentFromModelsJson(native, JSON.parse(serializeMetadataState(adopted)));
-	const moved = upsertProviderInDocument(loaded, "managed", { ...draft, baseUrl: "https://new.test/v1" });
+	const changed = { ...draft, baseUrl: "https://new.test/v1" };
+	assert.match(getProviderChangeWarnings(loaded.providers.managed!, changed).join("\n"), /Base URL.*共 3 个模型.*独立地址不变/);
+	const moved = upsertProviderInDocument(loaded, "managed", changed);
 	const saved = buildSynchronizedModelsDocument(moved, native).providers.managed!;
 	assert.equal(saved.baseUrl, "https://new.test");
 	assert.deepEqual(saved.models!.map((model) => model.baseUrl), [undefined, baseUrl, "https://other.test/api"]);

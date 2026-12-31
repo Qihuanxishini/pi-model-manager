@@ -296,13 +296,15 @@ export function getProviderChangeWarnings(
 	draft: ProviderDraft,
 ): string[] {
 	if (!current) return [];
-	const sharedConnectionChanged = current.baseUrl !== draft.baseUrl.trim()
+	const currentBaseUrl = current.managed ? current.baseUrl : fromNativeBaseUrl(current.api, current.baseUrl);
+	const baseUrlChanged = currentBaseUrl !== draft.baseUrl.trim();
+	const sharedConnectionChanged = baseUrlChanged
 		|| (current.apiKey ?? "") !== draft.apiKey.trim()
 		|| (current.authHeader ?? false) !== draft.authHeader;
 	const affected = current.models.length + (sharedConnectionChanged ? current.nonChatModelCount ?? 0 : 0);
 	if (affected === 0) return [];
 	const changes: string[] = [];
-	if ((current.baseUrl ?? "") !== draft.baseUrl.trim()) changes.push("Base URL");
+	if (baseUrlChanged) changes.push("Base URL");
 	if ((current.apiKey ?? "") !== draft.apiKey.trim()) changes.push("API key");
 	if ((current.api ?? "") !== draft.api) changes.push(t("API 协议"));
 	if ((current.authHeader ?? false) !== draft.authHeader) changes.push(t("认证头"));
@@ -319,7 +321,9 @@ export function getProviderChangeWarnings(
 		changes.push(t("代理"));
 	}
 	if (changes.length === 0) return [];
-	return [t("将修改接入级配置：{changes}，会影响该接入下 {count} 个模型。", { changes: joinLocalizedList(changes), count: affected })];
+	const details = { changes: joinLocalizedList(changes), count: affected };
+	if (baseUrlChanged) return [t("将修改接入级配置：{changes}。该接入共 {count} 个模型，模型独立地址不变。", details)];
+	return [t("将修改接入级配置：{changes}，会影响该接入下 {count} 个模型。", details)];
 }
 
 // ========== build：draft → stored ==========

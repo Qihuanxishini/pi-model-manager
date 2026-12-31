@@ -232,7 +232,7 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		const modelsPath = join(agentDir, "models.json");
 		await writeFile(modelsPath, JSON.stringify({ providers: {} }));
 		let failRegistry = true;
-		const ctx = { cwd: agentDir, modelRegistry: {
+		const ctx = { cwd: agentDir, isProjectTrusted: () => true, modelRegistry: {
 			async refresh() {
 				if (failRegistry) throw new Error("fixture-registry-refresh-failure");
 				return { aborted: false, errors: new Map() };
@@ -291,18 +291,19 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 
 		const saved = JSON.parse(await readFile(modelsPath, "utf8"));
 		saved.providers["saved-provider"].models = [{ id: "old-model" }];
-		saved.providers["saved-provider"].modelOverrides = { "old-model": { reasoning: false, maxTokens: 1000 } };
+		saved.providers["saved-provider"].modelOverrides = { "old-model": { reasoning: false, maxTokens: 1000, headers: { "X-Test": "fixture-value" } } };
 		await writeFile(modelsPath, JSON.stringify(saved));
 		await page().back();
 		await page().back();
 		await page().rows.find((row) => row.id === "saved-provider")!.activate!();
 		await page().rows.find((row) => row.id === "old-model")!.activate!();
-		assert.match(page().warning ?? "", /modelOverrides.*reasoning.*maxTokens/);
+		assert.match(page().warning ?? "", /modelOverrides.*reasoning.*maxTokens.*headers/);
+		assert.doesNotMatch(page().warning ?? "", /X-Test|fixture-value/);
 		page().rows.find((row) => row.id === "modelId")!.edit!.apply("renamed-model");
 		failRegistry = false;
 		await page().save!();
 		assert.equal(page().id, "edit-model:saved-provider:renamed-model");
-		assert.match(page().warning ?? "", /modelOverrides.*reasoning.*maxTokens/);
+		assert.match(page().warning ?? "", /modelOverrides.*reasoning.*maxTokens.*headers/);
 		assert.equal(page().dirty, false);
 		assert.match((window as unknown as { notice?: { text: string } }).notice?.text ?? "", /fixture-provider-refresh-failure/);
 		page().rows.find((row) => row.id === "modelName")!.edit!.apply("Edited model");
@@ -352,7 +353,7 @@ test("工作台删除：命令与持久化必须使用同一轮加载的模块",
 		assert.deepEqual(loaded.errors, []);
 		await writeFile(join(source, "model-mutations.ts"), 'throw new Error("fixture-lazy-module-reloaded");');
 		await writeFile(join(agentDir, "models.json"), JSON.stringify({ providers: { fixture: { api: "openai-completions", baseUrl: "https://fixture.test/v1", models: [{ id: "delete-me" }, { id: "keep-me" }] } } }));
-		const ctx = { cwd: agentDir, mode: "tui", modelRegistry: { async refresh() { throw new Error("fixture-registry-refresh-failure"); } }, ui: {
+		const ctx = { cwd: agentDir, isProjectTrusted: () => true, mode: "tui", modelRegistry: { async refresh() { throw new Error("fixture-registry-refresh-failure"); } }, ui: {
 			notify() {}, async custom(factory: (...args: any[]) => ModelManagerWindow) { window = factory(tui, theme, {}, () => {}); },
 		} } as any;
 		await loaded.extensions[0]!.commands.get("model-manager")!.handler("", ctx);

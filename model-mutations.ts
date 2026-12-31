@@ -65,7 +65,7 @@ async function synchronizeModelAvailability(
 	const fullId = getModelFullId(providerId, modelId);
 	try {
 		const runtime = await createNativeModelRuntime();
-		const enableOutcome = await enableModelForNextPiStart(ctx.cwd, fullId, runtime, replacedFullId);
+		const enableOutcome = await enableModelForNextPiStart(ctx, fullId, runtime, replacedFullId);
 		const verification = await verifyNativeModelAvailable(ctx, providerId, modelId, runtime);
 		const enableNote = formatEnableNote(enableOutcome.mode, enableOutcome.scope);
 		if (verification.ok) {
@@ -134,7 +134,7 @@ export async function saveProviderConfiguration(
 		if (oldProviderId && oldProviderId !== draft.providerId) unregisterManagedProvider(pi, oldProviderId);
 		if (oldProviderId && oldProviderId !== draft.providerId) {
 			try {
-				const outcome = await replaceProviderInEnabledModelsForNextPiStart(ctx.cwd, oldProviderId, draft.providerId);
+				const outcome = await replaceProviderInEnabledModelsForNextPiStart(ctx, oldProviderId, draft.providerId);
 				if (outcome.mode === "updated") result.messages.push(outcome.scope === "project"
 					? t("已同步项目 enabledModels 中的接入重命名") : t("已同步全局 enabledModels 中的接入重命名"));
 			} catch (error) {
@@ -201,7 +201,7 @@ export async function deleteProviderConfiguration(
 	});
 	const result: ConfigurationChangeResult = { ...commit, messages: [t("已删除接入 {providerId}", { providerId })] };
 	return finishConfigurationChange(result, async () => {
-		try { await removeProviderFromNextPiStart(ctx.cwd, providerId); }
+		try { await removeProviderFromNextPiStart(ctx, providerId); }
 		catch (error) { result.warnings.push(t("接入已删除，但 enabledModels 清理失败：{error}", { error: formatUnknownError(error) })); }
 		unregisterManagedProvider(pi, providerId);
 		return withModelRescue(ctx, pi, { providerId }, { reason: t("接入 {providerId} 已删除", { providerId }) });
@@ -231,7 +231,7 @@ export async function deleteModelConfiguration(
 	return finishConfigurationChange(result, async () => {
 		const nextState = result.document;
 		const stored = nextState.providers[providerId];
-		try { await removeModelFromNextPiStart(ctx.cwd, fullId); }
+		try { await removeModelFromNextPiStart(ctx, fullId); }
 		catch (error) { result.warnings.push(t("模型已删除，但 enabledModels 清理失败：{error}", { error: formatUnknownError(error) })); }
 		if (stored) await reconcileProvider(pi, providerId, stored, nextState.requestHeaderProfiles);
 		return withModelRescue(ctx, pi, { providerId, modelId }, { reason: t("模型 {fullId} 已删除", { fullId }) });

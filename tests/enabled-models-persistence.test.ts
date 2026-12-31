@@ -9,6 +9,7 @@ import test, { after, beforeEach } from "node:test";
 const rootDir = join(tmpdir(), `pi-model-manager-enabled-models-${process.pid}`);
 const agentDir = join(rootDir, "agent");
 const cwd = join(rootDir, "project");
+const ctx = { cwd, isProjectTrusted: () => true };
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
 const {
@@ -51,8 +52,8 @@ test("并发 enabledModels 更新在配置锁内重读，不丢失先完成的�
 	await writeJson(globalPath, { enabledModels: ["seed/model"] });
 
 	await Promise.all([
-		enableModelForNextPiStart(cwd, "managed/alpha", runtime),
-		enableModelForNextPiStart(cwd, "managed/beta", runtime),
+		enableModelForNextPiStart(ctx, "managed/alpha", runtime),
+		enableModelForNextPiStart(ctx, "managed/beta", runtime),
 	]);
 
 	const settings = await readJson(globalPath);
@@ -66,7 +67,7 @@ test("enabledModels 写入遵守 Pi 使用的 proper-lockfile", async () => {
 	await writeJson(globalPath, { enabledModels: ["seed/model"] });
 	const release = await settingsFileLock.lock(globalPath, { realpath: false });
 	let completed = false;
-	const update = enableModelForNextPiStart(cwd, "managed/locked", runtime).then((outcome) => {
+	const update = enableModelForNextPiStart(ctx, "managed/locked", runtime).then((outcome) => {
 		completed = true;
 		return outcome;
 	});
@@ -86,11 +87,28 @@ test("项目 enabledModels 存在时只更新项目作用域并保留未知设�
 		projectExtension: { keep: true },
 	});
 
-	const outcome = await replaceProviderInEnabledModelsForNextPiStart(cwd, "old", "new");
+	const outcome = await replaceProviderInEnabledModelsForNextPiStart(ctx, "old", "new");
 	assert.deepEqual(outcome, { mode: "updated", scope: "project" });
 	assert.deepEqual((await readJson(projectPath)).enabledModels, ["new/model:high", "other/*"]);
 	assert.deepEqual((await readJson(projectPath)).projectExtension, { keep: true });
 	assert.deepEqual((await readJson(globalPath)).enabledModels, ["global/model"]);
+});
+
+test("未信任项目时，启用、重命名和删除只操作全局 enabledModels", async () => {
+	const untrusted = { cwd, isProjectTrusted: () => false };
+	const globalPath = join(agentDir, "settings.json");
+	const projectPath = join(cwd, ".pi", "settings.json");
+	await writeJson(globalPath, { enabledModels: ["old/model:high", "remove/*"] });
+	await writeJson(projectPath, { enabledModels: ["old/model", "remove/*", "new/extra"] });
+	const original = await readFile(projectPath, "utf8");
+
+	await enableModelForNextPiStart(untrusted, "new/extra", runtime);
+	await replaceProviderInEnabledModelsForNextPiStart(untrusted, "old", "new");
+	assert.deepEqual((await readJson(globalPath)).enabledModels, ["new/model:high", "remove/*", "new/extra"]);
+	await removeModelFromNextPiStart(untrusted, "new/extra");
+	await removeProviderFromNextPiStart(untrusted, "remove");
+	assert.deepEqual((await readJson(globalPath)).enabledModels, ["new/model:high"]);
+	assert.equal(await readFile(projectPath, "utf8"), original);
 });
 
 test("删除精确 Model 条目时保留通配符与其它设置", async () => {
@@ -100,7 +118,7 @@ test("删除精确 Model 条目时保留通配符与其它设置", async () => {
 		unknownSetting: "keep",
 	});
 
-	const outcome = await removeModelFromNextPiStart(cwd, "managed/remove");
+	const outcome = await removeModelFromNextPiStart(ctx, "managed/remove");
 	assert.deepEqual(outcome, { mode: "updated", scope: "global" });
 	const settings = await readJson(globalPath);
 	assert.deepEqual(settings.enabledModels, ["managed/*", "other/model"]);
@@ -113,7 +131,7 @@ test("删除 Provider 时清理其精确条目与通配符", async () => {
 		enabledModels: ["managed/one", "managed/two:high", "managed/*", "managed/gpt-*", "other/model"],
 	});
 
-	const outcome = await removeProviderFromNextPiStart(cwd, "managed");
+	const outcome = await removeProviderFromNextPiStart(ctx, "managed");
 	assert.deepEqual(outcome, { mode: "updated", scope: "global" });
 	assert.deepEqual((await readJson(globalPath)).enabledModels, ["other/model"]);
 });

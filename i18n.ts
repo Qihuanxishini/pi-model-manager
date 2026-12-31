@@ -272,6 +272,7 @@ const ENGLISH_MESSAGES = {
 	"当前会话 registry": "Current session registry",
 	"原生 models.json registry": "Native models.json registry",
 	"原生 models.json registry 校验失败：{error}": "Native models.json registry verification failed: {error}",
+	"enabledModels 校验失败：{error}": "Failed to verify enabledModels: {error}",
 
 	"；恢复上一版 runtime 也失败：{error}": "; restoring the previous runtime also failed: {error}",
 	"；已恢复上一版 runtime": "; restored the previous runtime",
@@ -301,6 +302,7 @@ const ENGLISH_MESSAGES = {
 	"上下文窗口必须是正整数": "Context window must be a positive integer",
 	"最大输出必须是正整数": "Max output must be a positive integer",
 	"模型已存在：{modelId}": "Model already exists: {modelId}",
+	"将修改接入级配置：{changes}。该接入共 {count} 个模型，模型独立地址不变。": "Provider settings will change ({changes}). This provider has {count} model(s). Model-specific URLs will not change.",
 	"将修改接入级配置：{changes}，会影响该接入下 {count} 个模型。": "Provider-level settings will change ({changes}), affecting {count} model(s) under this provider.",
 	"请求头 ID 不能为空": "Header profile ID must not be empty",
 	"请求头 ID 只能包含字母、数字、点、下划线和连字符": "Header profile ID may contain only letters, digits, dots, underscores, and hyphens",

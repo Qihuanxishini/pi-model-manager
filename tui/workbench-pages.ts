@@ -139,7 +139,7 @@ export function buildBuiltinHeaderPage(id: BuiltInClientHeaderProfileId, back: A
 
 function modelOverrideWarning(override: unknown): string | undefined {
 	if (!isObjectRecord(override)) return undefined;
-	const fields = ["reasoning", "maxTokens", "contextWindow", "name", "input", "compat", "thinkingLevelMap", "inputLimits", "cost", "promptCache", "samplingParams", "samplingParamsByThinkingLevel"]
+	const fields = ["reasoning", "maxTokens", "contextWindow", "name", "input", "headers", "compat", "thinkingLevelMap", "inputLimits", "cost", "promptCache", "samplingParams", "samplingParamsByThinkingLevel"]
 		.filter((key) => override[key] != null);
 	if (fields.length) return ui("模型自带 modelOverrides 会优先生效：", "The model's own modelOverrides take precedence: ") + fields.join(", ");
 }

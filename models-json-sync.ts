@@ -296,6 +296,7 @@ interface LockedSettingsUpdate {
 	outcome: EnabledModelUpdate;
 }
 
+type SettingsContext = Pick<ExtensionCommandContext, "cwd" | "isProjectTrusted">;
 type UpdatePatterns = (patterns: string[]) => string[] | Promise<string[]>;
 
 async function updateLockedSettings(
@@ -336,36 +337,38 @@ async function updateLockedSettings(
 }
 
 async function updateEnabledModelsForNextPiStart(
-	cwd: string,
+	ctx: SettingsContext,
 	update: UpdatePatterns,
 ): Promise<EnabledModelUpdate> {
-	const projectUpdate = await updateLockedSettings(join(cwd, CONFIG_DIR_NAME, "settings.json"), "project", update);
-	if (projectUpdate.configured) return projectUpdate.outcome;
+	if (ctx.isProjectTrusted()) {
+		const projectUpdate = await updateLockedSettings(join(ctx.cwd, CONFIG_DIR_NAME, "settings.json"), "project", update);
+		if (projectUpdate.configured) return projectUpdate.outcome;
+	}
 	return (await updateLockedSettings(join(getAgentDir(), "settings.json"), "global", update)).outcome;
 }
 
 export async function enableModelForNextPiStart(
-	cwd: string,
+	ctx: SettingsContext,
 	fullModelId: string,
 	runtime: ModelRuntime,
 	replacedFullModelId?: string,
 ): Promise<EnabledModelUpdate> {
 	return withConfigurationLock(() => updateEnabledModelsForNextPiStart(
-		cwd,
+		ctx,
 		(patterns) => upsertEnabledModelPattern(runtime, patterns, fullModelId, replacedFullModelId),
 	));
 }
 
-export async function removeModelFromNextPiStart(cwd: string, fullModelId: string): Promise<EnabledModelUpdate> {
+export async function removeModelFromNextPiStart(ctx: SettingsContext, fullModelId: string): Promise<EnabledModelUpdate> {
 	return withConfigurationLock(() => updateEnabledModelsForNextPiStart(
-		cwd,
+		ctx,
 		(patterns) => removeEnabledModelPatterns(patterns, [fullModelId]),
 	));
 }
 
-export async function removeProviderFromNextPiStart(cwd: string, providerId: string): Promise<EnabledModelUpdate> {
+export async function removeProviderFromNextPiStart(ctx: SettingsContext, providerId: string): Promise<EnabledModelUpdate> {
 	return withConfigurationLock(() => updateEnabledModelsForNextPiStart(
-		cwd,
+		ctx,
 		(patterns) => removeEnabledProviderPatterns(patterns, providerId),
 	));
 }
@@ -388,13 +391,13 @@ function replaceEnabledProviderPatterns(
 
 
 export async function replaceProviderInEnabledModelsForNextPiStart(
-	cwd: string,
+	ctx: SettingsContext,
 	oldProviderId: string,
 	newProviderId: string,
 ): Promise<EnabledModelUpdate> {
 	if (oldProviderId === newProviderId) return { mode: "unchanged" };
 	return withConfigurationLock(() => updateEnabledModelsForNextPiStart(
-		cwd,
+		ctx,
 		(patterns) => replaceEnabledProviderPatterns(patterns, oldProviderId, newProviderId),
 	));
 }
@@ -440,7 +443,11 @@ export async function verifyNativeModelAvailable(
 	try {
 		const registry = new ModelRegistry(runtime);
 		warnings.push(...await verifyRegistryModel(t("原生 models.json registry"), registry, providerId, modelId));
-		const settings = SettingsManager.create(ctx.cwd);
+	} catch (error) {
+		warnings.push(t("原生 models.json registry 校验失败：{error}", { error: formatUnknownError(error) }));
+	}
+	try {
+		const settings = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
 		const [failure] = settings.drainErrors();
 		if (failure) throw failure.error;
 		const patterns = settings.getEnabledModels();
@@ -449,7 +456,7 @@ export async function verifyNativeModelAvailable(
 			warnings.push(t("按保存后的 enabledModels 解析，未选中模型 {fullId}", { fullId }));
 		}
 	} catch (error) {
-		warnings.push(t("原生 models.json registry 校验失败：{error}", { error: formatUnknownError(error) }));
+		warnings.push(t("enabledModels 校验失败：{error}", { error: formatUnknownError(error) }));
 	}
 	return { ok: warnings.length === 0, warnings };
 }

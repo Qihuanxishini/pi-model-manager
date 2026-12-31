@@ -457,7 +457,7 @@ test("锁内拒绝旧草稿和已变化的删除范围，允许独立模型保�
 	const { createProviderDraftFromStored, createModelDraftFromStoredModel, createRequestHeaderProfileDraftFromStored } = await import("../state-document.ts");
 	const { saveProviderConfiguration, saveModelConfiguration, deleteProviderConfiguration, deleteModelConfiguration } = await import("../model-mutations.ts");
 	const { saveRequestHeaderProfileConfiguration, deleteRequestHeaderProfileConfiguration } = await import("../header-profile-mutations.ts");
-	const ctx = { cwd: agentDir, modelRegistry } as any;
+	const ctx = { cwd: agentDir, isProjectTrusted: () => true, modelRegistry } as any;
 	const pi = {} as any;
 	const native = { api: "openai-completions", baseUrl: "https://one.test/v1", models: [{ id: "a" }, { id: "b" }] };
 	const models = { providers: { fixture: native, other: { ...native, piModelManager: { managed: true } } } };
@@ -568,7 +568,7 @@ test("空接入保存、重读及删除末模型后仍保留连接配置", async
 	const { createProviderDraft } = await import("../state-document.ts");
 	const { saveProviderConfiguration, deleteModelConfiguration } = await import("../model-mutations.ts");
 	const draft = { ...createProviderDraft(), providerId: "empty-connection", providerName: "Empty connection", baseUrl: "https://fixture.test/v1", apiKey: "$FIXTURE_PROVIDER_KEY" };
-	const ctx = { cwd: agentDir, modelRegistry, ui: { notify() {} } } as any;
+	const ctx = { cwd: agentDir, isProjectTrusted: () => true, modelRegistry, ui: { notify() {} } } as any;
 	const pi = { registerProvider() { assert.fail("空接入不应注册为可聊天模型"); } } as any;
 	await saveProviderConfiguration(pi, ctx, draft, undefined, await readState());
 	const expected = (await readState()).providers[draft.providerId]!;
@@ -594,7 +594,7 @@ test("原生接入仅在末模型声明连接信息时，删除后仍可重读�
 	};
 	await writeFile(MODELS_JSON_PATH, jsonSource({ providers }));
 	await writeFile(STATE_PATH, jsonSource({ version: 6, managedProviderIds: [], providers: {}, models: {}, requestHeaderProfiles: {} }));
-	const ctx = { cwd: agentDir, modelRegistry, ui: { notify() {} } } as any;
+	const ctx = { cwd: agentDir, isProjectTrusted: () => true, modelRegistry, ui: { notify() {} } } as any;
 	const pi = { registerProvider() { assert.fail("不得接管原生接入"); } } as any;
 	for (const [id, original] of Object.entries(providers)) {
 		const confirmed = await readConfigurationSnapshot();
