@@ -9,10 +9,13 @@ import { validateRotation } from "./session-rotation-settings.ts";
 import { getGeneratedCustomHeaders } from "./model-request-headers.ts";
 import { isChatModelEntry, type ModelsJsonDocument } from "./models-json-manager.ts";
 import { mergeModelRequestHeaders, RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts";
+import { hasDisabledCodexTemplate, PROMPT_REWRITE_MATCH_MODES } from "./prompt-rewrite.ts";
 import { toNativeBaseUrl } from "./runtime-base-url.ts";
 import type {
 	ClientHeaderProfileId,
 	OpenAIServiceTier,
+	PromptRewriteMatchMode,
+	PromptRewriteRule,
 	StateDocument,
 	StoredModel,
 	StoredProvider,
@@ -29,6 +32,7 @@ const OPENAI_SERVICE_TIERS = new Set<OpenAIServiceTier>(["priority", "ultrafast"
 
 interface ProviderMetadata {
 	clientHeaderProfile?: ClientHeaderProfileId;
+	codexPromptRewriteEnabled?: boolean;
 	requestHeaderProfileId?: string;
 	customClientHeaders?: Record<string, string>;
 	httpProxyEnabled?: boolean;
@@ -50,6 +54,7 @@ export interface MetadataDocument {
 	providers: Record<string, ProviderMetadata>;
 	models: Record<string, ModelMetadata>;
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>;
+	promptRewriteRules?: PromptRewriteRule[];
 }
 
 interface HeaderSnapshotSource {
@@ -104,6 +109,33 @@ function readProviderIdList(value: unknown, path: string): string[] {
 	}))];
 }
 
+function readPromptRewriteRules(value: unknown): PromptRewriteRule[] {
+	if (!Array.isArray(value)) fail(".promptRewriteRules", t("必须是数组"));
+	const rules: PromptRewriteRule[] = [];
+	const ids = new Set<string>();
+	for (const [index, item] of value.entries()) {
+		const path = `.promptRewriteRules[${index}]`;
+		if (!isObjectRecord(item)) fail(path, t("必须是对象"));
+		const rawId = readOptionalString(item, "id", path)?.trim();
+		const id = rawId || `rule-${index + 1}`;
+		if (ids.has(id)) fail(`${path}.id`, t("提示词规则 ID 重复：{id}", { id }));
+		ids.add(id);
+		const name = readOptionalString(item, "name", path)?.trim();
+		if (!name) fail(`${path}.name`, t("规则名称不能为空"));
+		const matchMode = readOptionalString(item, "matchMode", path) ?? "contains";
+		if (!(PROMPT_REWRITE_MATCH_MODES as readonly string[]).includes(matchMode)) {
+			fail(`${path}.matchMode`, t("未知匹配方式：{value}", { value: matchMode }));
+		}
+		// [喵喵喵]: 只校验匹配内容的存储类型，保留无效表达式供工作台修复，不让一条坏规则阻断整份配置。
+		const pattern = readOptionalString(item, "pattern", path);
+		if (pattern === undefined) fail(`${path}.pattern`, t("匹配内容不能为空"));
+		const replacement = readOptionalString(item, "replacement", path) ?? "";
+		const providerIds = item.providerIds === undefined ? [] : readProviderIdList(item.providerIds, `${path}.providerIds`);
+		rules.push({ id, name, enabled: readOptionalBoolean(item, "enabled", path) ?? true, matchMode: matchMode as PromptRewriteMatchMode, pattern, replacement, providerIds });
+	}
+	return rules;
+}
+
 function readProviderMetadata(raw: unknown, path: string): ProviderMetadata {
 	if (!isObjectRecord(raw)) fail(path, t("必须是对象"));
 	const metadata: ProviderMetadata = {};
@@ -113,6 +145,8 @@ function readProviderMetadata(raw: unknown, path: string): ProviderMetadata {
 		if (!CLIENT_HEADER_PROFILE_IDS.has(profile as ClientHeaderProfileId)) fail(`${path}.clientHeaderProfile`, t("未知请求头：{value}", { value: profile }));
 		metadata.clientHeaderProfile = profile as ClientHeaderProfileId;
 	}
+	const codexPromptRewriteEnabled = readOptionalBoolean(raw, "codexPromptRewriteEnabled", path);
+	if (codexPromptRewriteEnabled !== undefined) metadata.codexPromptRewriteEnabled = codexPromptRewriteEnabled;
 	const requestHeaderProfileId = readOptionalString(raw, "requestHeaderProfileId", path);
 	if (requestHeaderProfileId !== undefined) metadata.requestHeaderProfileId = requestHeaderProfileId;
 	if (raw.customClientHeaders !== undefined) metadata.customClientHeaders = readStringRecord(raw.customClientHeaders, `${path}.customClientHeaders`);
@@ -184,6 +218,7 @@ function parseStateFile(source: string): MetadataDocument {
 			metadata.requestHeaderProfiles[id] = readRequestHeaderProfile(profile, path);
 		}
 	}
+	if (parsed.promptRewriteRules !== undefined) metadata.promptRewriteRules = readPromptRewriteRules(parsed.promptRewriteRules);
 	return metadata;
 }
 
@@ -197,6 +232,7 @@ function extractProviderMetadata(provider: StoredProvider): ProviderMetadata {
 	const metadata: ProviderMetadata = {};
 	if (toNativeBaseUrl(provider.api, provider.baseUrl).anthropicApiRoot) metadata.anthropicApiRoot = true;
 	if (provider.clientHeaderProfile !== "recommended") metadata.clientHeaderProfile = provider.clientHeaderProfile;
+	if (provider.codexPromptRewriteEnabled !== undefined) metadata.codexPromptRewriteEnabled = provider.codexPromptRewriteEnabled;
 	if (provider.clientHeaderProfile === "custom") {
 		if (provider.requestHeaderProfileId) metadata.requestHeaderProfileId = provider.requestHeaderProfileId;
 		if (provider.customClientHeaders && Object.keys(provider.customClientHeaders).length > 0) {
@@ -223,10 +259,15 @@ function extractModelMetadata(model: StoredModel, provider: StoredProvider, stat
 export function buildMetadataState(state: StateDocument, source?: HeaderSnapshotSource): MetadataDocument {
 	const metadata = createEmptyMetadata();
 	metadata.requestHeaderProfiles = cloneJson(state.requestHeaderProfiles);
+	if (state.promptRewriteRules?.length) metadata.promptRewriteRules = cloneJson(state.promptRewriteRules);
 	for (const [providerId, provider] of Object.entries(state.providers)) {
 		if (!provider.managed) continue;
 		metadata.managedProviderIds.push(providerId);
 		const providerMetadata = extractProviderMetadata(provider);
+		// [喵喵喵]: 仅在可能被误认成旧版停用选择时写明默认值，新增模板和新接入都不继承旧语义。
+		if (providerMetadata.codexPromptRewriteEnabled === undefined && hasDisabledCodexTemplate(state.promptRewriteRules, providerId)) {
+			providerMetadata.codexPromptRewriteEnabled = true;
+		}
 		if (Object.keys(providerMetadata).length > 0) metadata.providers[providerId] = providerMetadata;
 		const persistedModels = new Map(source?.models.providers[providerId]?.models?.filter(isChatModelEntry).map((model) => [model.id, model]));
 		for (const model of provider.models) {

@@ -23,6 +23,7 @@ import { RESERVED_REQUEST_HEADER_PROFILE_IDS } from "./presets/client-headers.ts
 import { findPresetForApi } from "./presets/providers.ts";
 import { normalizeThinkingLevelMap } from "./presets/thinking.ts";
 import { isSensitiveHeaderName } from "./sensitive-redaction.ts";
+import { checkPromptRewritePattern, PROMPT_REWRITE_MATCH_MODES } from "./prompt-rewrite.ts";
 import { fromNativeBaseUrl, validateRequestBaseUrl } from "./runtime-base-url.ts";
 import type {
 	ApiKind,
@@ -31,6 +32,7 @@ import type {
 	ModelDraft,
 	ProviderDraft,
 	RequestHeaderProfileDraft,
+	PromptRewriteRule,
 	StateDocument,
 	StoredModel,
 	StoredProvider,
@@ -115,6 +117,7 @@ export function createProviderDraftFromStored(providerId: string, stored: Stored
 		apiKey: stored.apiKey ?? "",
 		authHeader: stored.authHeader ?? preset.authHeader,
 		clientHeaderProfile: stored.clientHeaderProfile ?? "recommended",
+		codexPromptRewriteEnabled: stored.codexPromptRewriteEnabled,
 		requestHeaderProfileId: stored.requestHeaderProfileId,
 		customClientHeaders: cloneStringRecord(stored.customClientHeaders),
 		httpProxyEnabled: stored.httpProxyEnabled ?? false,
@@ -234,6 +237,11 @@ export function validateProviderDraft(
 	if (id && oldProviderId !== id && document.providers[id]) {
 		errors.push(t("接入 ID 已存在：{id}", { id }));
 	}
+	if (id && !document.providers[id]) {
+		const stale = document.promptRewriteRules?.find((rule) => rule.providerIds.includes(id)
+			&& !(oldProviderId && rule.providerIds.includes(oldProviderId)));
+		if (stale) errors.push(t("提示词规则「{name}」仍引用不存在的接入 {providerId}。请先修改该规则的作用接入，再使用这个 ID。", { name: stale.name, providerId: id }));
+	}
 	if (id && builtInProviderIds.has(id)) {
 		errors.push(t("接入 ID 与 pi 内置接入冲突：{id}（请改用其它 ID）", { id }));
 	}
@@ -316,6 +324,7 @@ export function getProviderChangeWarnings(
 	if ((current.clientHeaderProfile ?? "recommended") !== draft.clientHeaderProfile
 		|| (current.requestHeaderProfileId ?? "") !== (draft.requestHeaderProfileId ?? ""))
 		changes.push(t("请求头"));
+	if (current.codexPromptRewriteEnabled !== draft.codexPromptRewriteEnabled) changes.push(t("Codex 提示词改写"));
 	if ((current.httpProxyEnabled ?? false) !== draft.httpProxyEnabled
 		|| (current.httpProxyUrl?.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL) !== (draft.httpProxyUrl.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL)) {
 		changes.push(t("代理"));
@@ -365,6 +374,8 @@ function buildProviderFromDraft(
 	const apiKey = draft.apiKey.trim();
 	if (apiKey) next.apiKey = apiKey;
 	else delete next.apiKey;
+	if (draft.codexPromptRewriteEnabled !== undefined) next.codexPromptRewriteEnabled = draft.codexPromptRewriteEnabled;
+	else delete next.codexPromptRewriteEnabled;
 	const httpProxyUrl = draft.httpProxyUrl.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL;
 	if (draft.httpProxyEnabled) next.httpProxyEnabled = true;
 	else delete next.httpProxyEnabled;
@@ -449,6 +460,80 @@ export function buildModelFromDraft(
 
 	if (Object.keys(compat).length > 0) next.compat = compat;
 
+	return next;
+}
+
+// ========== 提示词改写规则 ==========
+
+export function createPromptRewriteRuleDraft(existingRules?: readonly PromptRewriteRule[]): PromptRewriteRule {
+	const used = new Set((existingRules ?? []).map((rule) => rule.id));
+	let index = used.size + 1;
+	while (used.has(`rule-${index}`)) index += 1;
+	return {
+		id: `rule-${index}`,
+		name: "",
+		enabled: true,
+		matchMode: "contains",
+		pattern: "",
+		replacement: "",
+		providerIds: [],
+	};
+}
+
+export function validatePromptRewriteRuleDraft(draft: PromptRewriteRule, document: StateDocument): string[] {
+	const errors: string[] = [];
+	if (!draft.name.trim()) errors.push(t("规则名称不能为空"));
+	if (!(PROMPT_REWRITE_MATCH_MODES as readonly string[]).includes(draft.matchMode)) {
+		errors.push(t("未知匹配方式：{value}", { value: String(draft.matchMode) }));
+	} else {
+		const { error } = checkPromptRewritePattern(draft.matchMode, draft.pattern);
+		if (error) errors.push(error);
+	}
+	for (const providerId of draft.providerIds) {
+		if (!document.providers[providerId]) errors.push(t("作用接入不存在：{providerId}", { providerId }));
+	}
+	return errors;
+}
+
+export function upsertPromptRewriteRuleInDocument(
+	document: StateDocument,
+	originalId: string | undefined,
+	draft: PromptRewriteRule,
+): StateDocument {
+	const next: StateDocument = cloneJson(document);
+	const rules = next.promptRewriteRules ? [...next.promptRewriteRules] : [];
+	const providerIds = [...new Set(draft.providerIds.map((id) => id.trim()).filter(Boolean))];
+	const index = originalId ? rules.findIndex((rule) => rule.id === originalId) : -1;
+	if (index >= 0) {
+		const id = rules[index]!.id;
+		rules[index] = { id, name: draft.name.trim(), enabled: draft.enabled, matchMode: draft.matchMode, pattern: draft.pattern, replacement: draft.replacement, providerIds };
+	} else {
+		const existingIds = new Set(rules.map((rule) => rule.id));
+		let id = draft.id.trim() || `rule-${rules.length + 1}`;
+		let counter = 1;
+		const baseId = id;
+		while (existingIds.has(id)) id = `${baseId}-${++counter}`;
+		rules.push({ id, name: draft.name.trim(), enabled: draft.enabled, matchMode: draft.matchMode, pattern: draft.pattern, replacement: draft.replacement, providerIds });
+	}
+	next.promptRewriteRules = rules;
+	return next;
+}
+
+export function deletePromptRewriteRuleFromDocument(document: StateDocument, ruleId: string): StateDocument {
+	const next: StateDocument = cloneJson(document);
+	next.promptRewriteRules = (next.promptRewriteRules ?? []).filter((rule) => rule.id !== ruleId);
+	return next;
+}
+
+export function movePromptRewriteRuleInDocument(document: StateDocument, ruleId: string, delta: -1 | 1): StateDocument {
+	const next: StateDocument = cloneJson(document);
+	const rules = next.promptRewriteRules ?? [];
+	const index = rules.findIndex((rule) => rule.id === ruleId);
+	const target = index + delta;
+	if (index < 0 || target < 0 || target >= rules.length) return document;
+	const [item] = rules.splice(index, 1);
+	rules.splice(target, 0, item!);
+	next.promptRewriteRules = rules;
 	return next;
 }
 
@@ -580,6 +665,11 @@ export function upsertProviderInDocument(
 	if (oldProviderId && oldProviderId !== draft.providerId) {
 		delete next.providers[oldProviderId];
 		next.managedProviderIds = next.managedProviderIds.filter((providerId) => providerId !== oldProviderId);
+		for (const rule of next.promptRewriteRules ?? []) {
+			if (rule.providerIds.includes(oldProviderId)) {
+				rule.providerIds = [...new Set(rule.providerIds.map((id) => id === oldProviderId ? draft.providerId : id))];
+			}
+		}
 	}
 	next.providers[draft.providerId] = nextProvider;
 	if (nextProvider.managed && !next.managedProviderIds.includes(draft.providerId)) {
@@ -626,12 +716,22 @@ export function deleteModelFromDocument(
 	return next;
 }
 
+export function assertProviderDeletionAllowed(document: StateDocument, providerId: string): void {
+	// [喵喵喵]: 空列表表示全部受管接入，不能自动移除最后一个目标。
+	const sole = document.promptRewriteRules?.find((rule) => rule.providerIds.length === 1 && rule.providerIds[0] === providerId);
+	if (sole) throw new Error(t("接入 {providerId} 是提示词规则「{name}」的唯一目标。请先修改该规则的作用接入，再删除接入。", { providerId, name: sole.name }));
+}
+
 export function deleteProviderFromDocument(
 	document: StateDocument,
 	providerId: string,
 ): StateDocument {
+	assertProviderDeletionAllowed(document, providerId);
 	const next: StateDocument = cloneJson(document);
 	delete next.providers[providerId];
 	next.managedProviderIds = next.managedProviderIds.filter((id) => id !== providerId);
+	for (const rule of next.promptRewriteRules ?? []) {
+		rule.providerIds = rule.providerIds.filter((id) => id !== providerId);
+	}
 	return next;
 }

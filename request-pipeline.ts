@@ -6,6 +6,7 @@ import { formatUnknownError, isObjectRecord } from "./common.ts";
 import { t, type MessageKey } from "./i18n.ts";
 import { applyBuiltinRequestHeaders } from "./model-request-headers.ts";
 import { normalizeOpenAIResponsesInstructionsPayload } from "./openai-responses-payload.ts";
+import { applyPromptRewriteRules, supportsCodexPromptRewrite } from "./prompt-rewrite.ts";
 import { injectOpenAIServiceTier } from "./openai-service-tier.ts";
 import { readCachedState } from "./state-cache.ts";
 import { resolveManagedRequest } from "./state-document.ts";
@@ -46,7 +47,7 @@ export function createRequestPipeline(): RequestPipeline {
 			if (request) applyBuiltinRequestHeaders(headers, request.provider, model.api);
 		},
 		async transform(initialPayload, ctx) {
-			if (ctx.model?.api !== "anthropic-messages" && ctx.model?.api !== "openai-responses") return undefined;
+			if (ctx.model?.api !== "anthropic-messages" && ctx.model?.api !== "openai-responses" && ctx.model?.api !== "openai-completions") return undefined;
 			const state = await requestState(ctx, "请求配置读取失败，本次使用原始 payload");
 			const model = ctx.model;
 			if (!state || !model) return undefined;
@@ -69,6 +70,14 @@ export function createRequestPipeline(): RequestPipeline {
 			} else if (model.api === "openai-responses") {
 				apply("OpenAI Responses instructions 标准化失败，本次请求使用原始 payload", normalizeOpenAIResponsesInstructionsPayload);
 				apply("Fast mode 状态读取失败，本次请求未注入 service_tier", (payload) => injectOpenAIServiceTier(payload, request.storedModel.openAIServiceTier));
+			}
+			const { provider } = request;
+			const codexPromptRewrite = supportsCodexPromptRewrite(provider.clientHeaderProfile, model.api)
+				&& provider.codexPromptRewriteEnabled !== false;
+			if (codexPromptRewrite || state.promptRewriteRules?.length) {
+				apply("提示词规则改写失败，本次请求使用未改写提示词", (payload) => applyPromptRewriteRules(payload, state.promptRewriteRules, {
+					providerId: model.provider, api: model.api, codexPromptRewrite,
+				}));
 			}
 			return changed;
 		},

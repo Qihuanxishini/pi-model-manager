@@ -3,7 +3,7 @@ import { t } from "../i18n.ts";
 import { getClientHeaderProfileLabel } from "../presets/client-headers.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
 import { getProviderChangeWarnings, getProviderDisplayName } from "../state-document.ts";
-import type { BuiltInClientHeaderProfileId, ModelDraft, ProviderDraft, RequestHeaderProfileDraft, StateDocument } from "../types.ts";
+import type { BuiltInClientHeaderProfileId, ModelDraft, PromptRewriteRule, ProviderDraft, RequestHeaderProfileDraft, StateDocument } from "../types.ts";
 import {
 	formatApiShort, formatHeaderProfileListHeader, formatHeaderProfileListRow,
 	formatModelListHeader, formatModelListRow, formatModelSummaryLine, getModelColumnWidths, hasFastColumn,
@@ -11,12 +11,14 @@ import {
 } from "./ui-helpers.ts";
 import { modelFields, providerFields } from "./workbench-fields.ts";
 import { BUILTIN_HEADERS, headerFields, headerJsonField, NEW_HEADER_ROW } from "./workbench-headers.ts";
+import { promptRuleEditFields } from "./workbench-prompt-rules.ts";
 import { ui, type WorkbenchPage, type WorkbenchRow } from "./workbench-types.ts";
 
 export type WorkbenchEdit =
 	| { kind: "provider"; draft: ProviderDraft; originalId?: string; baseline: string; keyVisible: boolean }
 	| { kind: "model"; draft: ModelDraft; originalId?: string; baseline: string }
-	| { kind: "header"; draft: RequestHeaderProfileDraft; originalId?: string; baseline: string };
+	| { kind: "header"; draft: RequestHeaderProfileDraft; originalId?: string; baseline: string }
+	| { kind: "promptRule"; draft: PromptRewriteRule; originalId?: string; baseline: string; previewText: string };
 
 type ProfileUsage = ReadonlyMap<string, readonly string[]>;
 type Action = WorkbenchPage["back"];
@@ -25,7 +27,7 @@ export function buildProvidersPage(
 	state: StateDocument,
 	builtins: ReadonlySet<string>,
 	actions: {
-		back: Action; create: Action; editSelected: Action; removeSelected: Action; headers: Action; language: Action;
+		back: Action; create: Action; editSelected: Action; removeSelected: Action; headers: Action; promptRules: Action; language: Action;
 		enter(id: string): Promise<void>;
 	},
 ): WorkbenchPage {
@@ -55,6 +57,7 @@ export function buildProvidersPage(
 			{ key: "e", label: ui("编辑", "Edit"), requiresSelection: true, run: actions.editSelected },
 			{ key: "d", label: t("删除"), requiresSelection: true, run: actions.removeSelected },
 			{ key: "h", label: t("请求头"), run: actions.headers },
+			{ key: "p", label: ui("提示词规则", "Prompt rules"), run: actions.promptRules },
 			{ key: "l", label: ui("语言", "Language"), run: actions.language },
 		],
 	};
@@ -154,6 +157,7 @@ export function buildEditPage(
 		template(draft: RequestHeaderProfileDraft): Promise<void>;
 		focus(id: string): void;
 		editRow(row: WorkbenchRow | undefined): void;
+		showPreview(title: string, content: string): Promise<void>;
 	},
 ): WorkbenchPage {
 	const base = {
@@ -167,7 +171,7 @@ export function buildEditPage(
 			title: originalId ? `${draft.providerId} / ${ui("接入配置", "Connection")}` : t("新建接入"),
 			rows: providerFields(draft, originalId === undefined, state.requestHeaderProfiles, () => { draft.apiKey = ""; }, {
 				visible: edit.keyVisible, toggle: () => { edit.keyVisible = !edit.keyVisible; },
-			}),
+			}, originalId ? state.providers[originalId] : undefined),
 			summary: ui("可以只保存接入配置，不添加模型。", "Save the connection independently; no model is required."),
 			warning: originalId ? getProviderChangeWarnings(state.providers[originalId], draft).join("\n") || undefined : undefined,
 			actions: originalId ? [{ key: "a", label: t("添加模型"), run: actions.addModel }] : [],
@@ -183,6 +187,15 @@ export function buildEditPage(
 			summary: !draft.providerManaged && draft.api === "openai-responses"
 				? t("使用 Fast mode 前，请先保存接入配置。")
 				: `${formatApiShort(draft.api)} · ${ui("保存后不会切换当前模型", "Saving keeps the current model")}`,
+			actions: [],
+		};
+	}
+	if (edit.kind === "promptRule") {
+		const rows = promptRuleEditFields(edit, state, { showPreview: actions.showPreview });
+		return {
+			...base, rows,
+			title: `${ui("提示词规则", "Prompt rule")} / ${edit.draft.name || ui("<未命名>", "<unnamed>")}`,
+			summary: ui("只预览本条规则，不包含接入的内置改写。Ctrl+S 保存后生效。", "Preview tests only this rule, not the provider’s built-in rewrite. Ctrl+S applies changes."),
 			actions: [],
 		};
 	}

@@ -93,6 +93,8 @@ export interface StoredProvider {
 	modelOverrides?: Record<string, unknown>;
 	authHeader?: boolean;
 	clientHeaderProfile: ClientHeaderProfileId;
+	/** 使用 Codex 请求头的 Responses / Chat 缺省开启；不控制自定义规则。 */
+	codexPromptRewriteEnabled?: boolean;
 	requestHeaderProfileId?: string;
 	customClientHeaders?: Record<string, string>;
 	httpProxyEnabled?: boolean;
@@ -103,12 +105,28 @@ export interface StoredProvider {
 	nonChatModelCount?: number;
 }
 
+export type PromptRewriteMatchMode = "contains" | "prefix" | "regex";
+
+export interface PromptRewriteRule {
+	/** 内部稳定标识，TUI 与手写规则列表据此定位规则。 */
+	id: string;
+	name: string;
+	enabled: boolean;
+	matchMode: PromptRewriteMatchMode;
+	pattern: string;
+	replacement: string;
+	/** 生效的接入 ID 列表；空数组表示作用于全部受管接入。 */
+	providerIds: string[];
+}
+
 export interface StateDocument {
 	version: 2;
 	providers: Record<string, StoredProvider>;
 	/** state.json 中明确由插件创建或接管的 Provider ID。 */
 	managedProviderIds: string[];
 	requestHeaderProfiles: Record<string, StoredRequestHeaderProfile>;
+	/** 按数组顺序首条命中即停的系统提示词改写规则；缺省视为空列表。 */
+	promptRewriteRules?: PromptRewriteRule[];
 }
 
 // ========== TUI draft（可变中间态） ==========
@@ -124,6 +142,7 @@ export interface ProviderDraft {
 	apiKey: string;
 	authHeader: boolean;
 	clientHeaderProfile: ClientHeaderProfileId;
+	codexPromptRewriteEnabled?: boolean;
 	requestHeaderProfileId?: string;
 	customClientHeaders: Record<string, string>;
 	httpProxyEnabled: boolean;

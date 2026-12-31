@@ -1,6 +1,7 @@
 import { t } from "../i18n.ts";
 import { supportsFastMode } from "../model-api.ts";
 import { switchProviderDraftApiPreset } from "../presets/providers.ts";
+import { supportsCodexPromptRewrite } from "../prompt-rewrite.ts";
 import { redactUrlForDisplay } from "../sensitive-redaction.ts";
 import { resolveProviderDraftBaseUrl, validateRequestBaseUrl } from "../runtime-base-url.ts";
 import { rotationDraft, validRotationCount } from "../session-rotation-settings.ts";
@@ -49,7 +50,11 @@ function rotationFields(draft: ProviderDraft): WorkbenchRow[] {
 	return rows;
 }
 
-export function providerFields(draft: ProviderDraft, isNewProvider: boolean, profiles: StateDocument["requestHeaderProfiles"], clearKey: () => void, keyVisibility: { visible: boolean; toggle: () => void }): WorkbenchRow[] {
+export function providerFields(
+	draft: ProviderDraft, isNewProvider: boolean, profiles: StateDocument["requestHeaderProfiles"],
+	clearKey: () => void, keyVisibility: { visible: boolean; toggle: () => void },
+	original?: StateDocument["providers"][string],
+): WorkbenchRow[] {
 	const basics: WorkbenchRow[] = [
 		select("api", t("API 协议"), draft.api, getApiChoices(), (api) => switchProviderDraftApiPreset(draft, api), ui("切换协议会同时调整地址和默认认证变量；保存前不会发送请求。", "Switching updates the URL version and default auth variable; no request is sent before saving.")),
 		text("providerId", t("接入 ID（必填）"), draft.providerId, (value) => {
@@ -93,6 +98,18 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 			value: profileId === "inline" ? profileChoices.find((c) => c.id === "inline")?.label : describeProfile(draft.clientHeaderProfile, draft.api, draft.requestHeaderProfileId, profiles),
 		},
 	];
+	const usesCodex = (api: string) => supportsCodexPromptRewrite(draft.clientHeaderProfile, api);
+	if (usesCodex(draft.api) || original?.models.some((model) => model.api && usesCodex(model.api))) {
+		const enabled = draft.codexPromptRewriteEnabled ?? true;
+		authentication.push(select("codexPromptRewriteEnabled", t("Codex 提示词改写"), enabled ? "on" : "off", [
+			{ id: "on", label: ui("开启（默认）", "On (default)") },
+			{ id: "off", label: t("关闭") },
+		], (value) => {
+			const on = value === "on";
+			const saved = original?.codexPromptRewriteEnabled;
+			draft.codexPromptRewriteEnabled = on === (saved ?? true) ? saved : on;
+		}, ui("仅对使用 Codex 请求头的 Responses / Chat 改写系统提示词中的 Pi 身份句。关闭不影响请求头和自定义规则。", "Rewrite the Pi identity phrase only for Responses / Chat using Codex headers. Turning this off keeps headers and custom rules.")));
+	}
 	const proxy: WorkbenchRow[] = [
 		toggle("httpProxyEnabled", t("代理"), draft.httpProxyEnabled, (value) => {
 			draft.httpProxyEnabled = value;

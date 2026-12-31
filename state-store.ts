@@ -25,6 +25,7 @@ import {
 	resolveProviderCustomHeaders,
 } from "./presets/client-headers.ts";
 import { normalizeThinkingLevelMap } from "./presets/thinking.ts";
+import { hasDisabledCodexTemplate } from "./prompt-rewrite.ts";
 import { fromNativeBaseUrl } from "./runtime-base-url.ts";
 import {
 	CONFIGURATION_TRANSACTION_PATH,
@@ -208,6 +209,12 @@ async function buildStoredProviderFromModelsJson(
 	if (entry.headers !== undefined) provider.headers = cloneJson(entry.headers);
 	if (providerCompat) provider.compat = providerCompat;
 	if (entry.modelOverrides !== undefined) provider.modelOverrides = cloneJson(entry.modelOverrides);
+	if (managed && providerMetadata?.codexPromptRewriteEnabled !== undefined) {
+		provider.codexPromptRewriteEnabled = providerMetadata.codexPromptRewriteEnabled;
+	} else if (managed && hasDisabledCodexTemplate(metadata.promptRewriteRules, providerId)) {
+		// [喵喵喵]: 旧配置没有独立开关。读取时还原停用选择，下一次正常保存时随接入落盘。
+		provider.codexPromptRewriteEnabled = false;
+	}
 	if (managed && provider.clientHeaderProfile === "custom" && providerMetadata?.requestHeaderProfileId) {
 		provider.requestHeaderProfileId = providerMetadata.requestHeaderProfileId;
 	}
@@ -238,6 +245,7 @@ export async function buildStateDocumentFromModelsJson(
 			.filter(([, provider]) => provider.managed)
 			.map(([providerId]) => providerId),
 		requestHeaderProfiles: metadata.requestHeaderProfiles,
+		...(metadata.promptRewriteRules ? { promptRewriteRules: metadata.promptRewriteRules.map((rule) => ({ ...rule, providerIds: [...rule.providerIds] })) } : {}),
 	};
 }
 

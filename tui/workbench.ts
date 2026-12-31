@@ -6,16 +6,20 @@ import { writeUiLanguage } from "../ui-language-settings.ts";
 import { isApiKind } from "../model-api.ts";
 import { deleteModelConfiguration, deleteProviderConfiguration, saveModelConfiguration, saveProviderConfiguration } from "../model-mutations.ts";
 import { deleteRequestHeaderProfileConfiguration, saveRequestHeaderProfileConfiguration } from "../header-profile-mutations.ts";
+import { deletePromptRewriteRuleConfiguration, movePromptRewriteRuleConfiguration, savePromptRewriteRuleConfiguration } from "../prompt-rewrite-mutations.ts";
+import { builtinPromptRewriteTemplates, checkPromptRewritePattern } from "../prompt-rewrite.ts";
 import { getClientHeaderProfileLabel, resolveClientHeaderProfile, resolveProviderCustomHeaders } from "../presets/client-headers.ts";
 import {
 	createModelDraftForStoredProvider, createModelDraftFromStoredModel, createProviderDraft, createProviderDraftFromStored,
 	createRequestHeaderProfileDraft, createRequestHeaderProfileDraftFromStored, getProviderDisplayName,
 	validateProviderDraft, validateModelDraft, validateRequestHeaderProfileDraft,
+	assertProviderDeletionAllowed, createPromptRewriteRuleDraft, validatePromptRewriteRuleDraft,
 } from "../state-document.ts";
 import { readConfigurationSnapshot, readState } from "../state-store.ts";
-import type { BuiltInClientHeaderProfileId, ConfigurationChangeResult, StateDocument, ModelDraft, RequestHeaderProfileDraft } from "../types.ts";
+import type { BuiltInClientHeaderProfileId, ConfigurationChangeResult, PromptRewriteRule, StateDocument, ModelDraft, RequestHeaderProfileDraft } from "../types.ts";
 import { BUILTIN_HEADERS, NEW_HEADER_ROW } from "./workbench-headers.ts";
 import { buildBuiltinHeaderPage, buildEditPage, buildHeadersPage, buildModelsPage, buildProvidersPage, type WorkbenchEdit } from "./workbench-pages.ts";
+import { buildPromptRulesPage, DEFAULT_PROMPT_PREVIEW_TEXT } from "./workbench-prompt-rules.ts";
 import { ModelManagerWindow } from "./workbench-window.ts";
 import { ui, type WorkbenchPage, type WorkbenchView } from "./workbench-types.ts";
 import { fetchModelIds } from "./model-list-fetch.ts";
@@ -23,7 +27,7 @@ import { sortModelIdsForSearch } from "./model-search.ts";
 
 class WorkbenchController {
 	window!: ModelManagerWindow;
-	private section: "providers" | "models" | "headers" = "providers";
+	private section: "providers" | "models" | "headers" | "prompts" = "providers";
 	private providerId = "";
 	private edit?: WorkbenchEdit;
 	private builtinHeader?: BuiltInClientHeaderProfileId;
@@ -125,6 +129,49 @@ class WorkbenchController {
 		if (!profile) this.window.editRow(this.view().page.rows.find((row) => row.id === "profileName"));
 	}
 
+	private openPromptRule(id?: string, templateRule?: Omit<PromptRewriteRule, "id" | "providerIds">): void {
+		const rules = this.state.promptRewriteRules ?? [];
+		const stored = id ? rules.find((rule) => rule.id === id) : undefined;
+		if (id && !stored) throw new Error(t("提示词规则不存在：{id}", { id }));
+		const draft = stored ? { ...stored, providerIds: [...stored.providerIds] } : createPromptRewriteRuleDraft(rules);
+		this.edit = { kind: "promptRule", draft, originalId: stored?.id, baseline: JSON.stringify(draft), previewText: DEFAULT_PROMPT_PREVIEW_TEXT };
+		if (templateRule) Object.assign(draft, templateRule);
+		this.window.focusContent("name");
+	}
+
+	private async promptRuleTemplate(): Promise<void> {
+		const templates = builtinPromptRewriteTemplates();
+		const result = await this.window.choose(ui("提示词规则模板", "Prompt rule templates"), templates.map((item) => ({ id: item.key, label: item.label, description: item.description })), undefined);
+		if (!result || this.window.disposed) return;
+		const template = templates.find((item) => item.key === result.id);
+		if (template) this.openPromptRule(undefined, { ...template.rule, name: template.label });
+	}
+
+	private async togglePromptRule(id: string): Promise<void> {
+		const baseline = this.state;
+		const rule = baseline.promptRewriteRules?.find((item) => item.id === id);
+		if (!rule) throw new Error(t("提示词规则不存在：{id}", { id }));
+		this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => savePromptRewriteRuleConfiguration(this.ctx, { ...rule, enabled: !rule.enabled }, id, baseline)));
+		this.window.selectRow("prompt-rules", id);
+	}
+
+	private async movePromptRule(id: string, delta: -1 | 1): Promise<void> {
+		const baseline = this.state;
+		this.applyChange(await this.window.wait(ui("正在调整顺序…", "Reordering…"), () => movePromptRewriteRuleConfiguration(this.ctx, id, delta, baseline)));
+		this.window.selectRow("prompt-rules", id);
+	}
+
+	private async removePromptRule(id: string): Promise<void> {
+		const confirmed = await this.refreshState();
+		const rule = (this.state.promptRewriteRules ?? []).find((item) => item.id === id);
+		if (!rule) return;
+		if (!await this.window.confirm(ui("删除提示词规则", "Delete prompt rule"), ui("仅删除该规则，接入与其它规则不受影响。", "Only this rule is removed; providers and other rules are unaffected."), {
+			subject: rule.name,
+			confirmLabel: ui("确认删除规则", "Delete rule"),
+			messageTone: "muted",
+		})) return;
+		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deletePromptRewriteRuleConfiguration(this.ctx, id, confirmed.document)));
+	}
 	private async discover(draft: ModelDraft, forceRefresh = false): Promise<void> {
 		const { api } = draft;
 		if (!isApiKind(api)) {
@@ -226,6 +273,7 @@ class WorkbenchController {
 				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveProviderConfiguration(this.pi, this.ctx, edit.draft, edit.originalId, baseline)), true);
 				edit.originalId = edit.draft.providerId;
 				this.providerId = edit.draft.providerId;
+				edit.draft.codexPromptRewriteEnabled = this.state.providers[this.providerId]!.codexPromptRewriteEnabled;
 				this.window.selectRow("providers", this.providerId);
 			} else if (edit.kind === "model") {
 				if (!this.validate(validateModelDraft(edit.draft, latest, edit.originalId), "modelId")) return;
@@ -233,6 +281,18 @@ class WorkbenchController {
 				edit.originalId = edit.draft.modelId.trim();
 				edit.draft.modelId = edit.originalId;
 				this.window.selectRow(`models:${this.providerId}`, edit.originalId);
+			} else if (edit.kind === "promptRule") {
+				const errors = validatePromptRewriteRuleDraft(edit.draft, latest);
+				if (errors.length) {
+					const { name, matchMode, pattern } = edit.draft;
+					this.validate(errors, !name.trim() ? "name" : checkPromptRewritePattern(matchMode, pattern).error ? "pattern" : "providerIds");
+					return;
+				}
+				const result = await this.window.wait(ui("正在保存…", "Saving…"), () => savePromptRewriteRuleConfiguration(this.ctx, edit.draft, edit.originalId, baseline));
+				this.applyChange(result, true);
+				edit.originalId = result.savedRuleId;
+				edit.draft.id = result.savedRuleId;
+				this.window.selectRow("prompt-rules", result.savedRuleId);
 			} else {
 				if (!this.validate(validateRequestHeaderProfileDraft(edit.draft, latest, edit.originalId), NEW_HEADER_ROW)) return;
 				this.applyChange(await this.window.wait(ui("正在保存…", "Saving…"), () => saveRequestHeaderProfileConfiguration(this.pi, this.ctx, edit.draft, edit.originalId, baseline)), true);
@@ -249,6 +309,7 @@ class WorkbenchController {
 		const confirmed = await this.refreshState();
 		const provider = this.state.providers[id];
 		if (!provider) return;
+		assertProviderDeletionAllowed(confirmed.document, id);
 		const displayName = getProviderDisplayName(id, provider);
 		const modelCount = provider.models.length + (provider.nonChatModelCount ?? 0);
 		const subject = displayName === id ? id : `${displayName} (${id})`;
@@ -336,11 +397,20 @@ class WorkbenchController {
 				openBuiltin: (id) => { this.builtinHeader = id; this.window.focusContent(); },
 			});
 		}
+		if (this.section === "prompts") {
+			return buildPromptRulesPage(this.state, {
+				back, selectedId: () => this.window.selectedRow(),
+				create: () => this.openPromptRule(), edit: (id) => this.openPromptRule(id),
+				toggle: (id) => this.togglePromptRule(id), remove: (id) => this.removePromptRule(id),
+				move: (id, delta) => this.movePromptRule(id, delta), template: () => this.promptRuleTemplate(),
+			});
+		}
 		return buildProvidersPage(this.state, this.builtins, {
 			back, enter: (id) => this.enterProvider(id), create: () => this.createProvider(),
 			editSelected: () => this.openProvider(this.window.selectedRow()!),
 			removeSelected: () => this.removeProvider(this.window.selectedRow()!),
 			headers: () => { this.section = "headers"; this.window.focusContent(); },
+			promptRules: async () => { await this.refreshState(); this.section = "prompts"; this.window.focusContent(); },
 			language: () => this.language(),
 		});
 	}
@@ -351,6 +421,7 @@ class WorkbenchController {
 				back: () => this.back(), save: () => this.save(), addModel: () => this.openModel(),
 				discover: (draft) => this.discover(draft, true), template: (draft) => this.template(draft),
 				focus: (id) => this.window.focusContent(id), editRow: (row) => this.window.editRow(row),
+				showPreview: async (title, content) => { await this.window.choose(title, [{ id: "close", label: ui("关闭", "Close") }], "close", { message: content }); },
 			});
 			return { page };
 		}

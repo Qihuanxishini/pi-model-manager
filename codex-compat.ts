@@ -23,6 +23,9 @@ export async function applyCodexRequestHeaders(
 		if (name.startsWith("x-stainless-") && !explicitHeaderNames.has(name)) request.headers.delete(name);
 	}
 	if (api !== "openai-responses") return;
+	// [喵喵喵]: 官方 Codex Core 对每个 Responses 请求都带这两个排除字段，作为引擎指纹基线 (2026-12-27)
+	setDefaultProtocolHeader(request.headers, "x-codex-exclude", "tools,usage.attribution", explicitHeaderNames);
+	setDefaultProtocolHeader(request.headers, "x-codex-exclude-stream-fields", "delta.sequence_number,reasoning.added.encrypted_content", explicitHeaderNames);
 
 	// [喵喵喵]: 身份来自本次请求选项，不依赖 prompt_cache_key；关闭缓存也不改变线程身份。
 	// session_id / x-session-id 属于 Pi 的接入亲和配置，不是这些 Codex 头的别名，必须保留。

@@ -245,6 +245,10 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		const page = () => (window as unknown as { getView(): WorkbenchView }).getView().page;
 		await page().actions.find((action) => action.key === "n")!.run();
 		page().rows.find((row) => row.id === "providerId")!.edit!.apply("saved-provider");
+		const rewrite = () => page().rows.find((row) => row.id === "codexPromptRewriteEnabled")!;
+		assert.equal(rewrite().selected, "on");
+		await rewrite().adjust!(-1);
+		assert.equal(rewrite().selected, "off");
 		await page().save!();
 		assert.equal(page().id, "edit-provider:saved-provider");
 		assert.equal(page().dirty, false);
@@ -263,6 +267,8 @@ test("工作台提交边界：registry/runtime 故障后采用已保存身份并
 		}
 		assert.equal(page().id, "edit-provider:saved-provider");
 		assert.equal(page().rows.find((row) => row.id === "providerName")!.edit!.value, "Edited again");
+		assert.equal(rewrite().selected, "off", "重新打开接入后保留关闭选择");
+		assert.equal(page().rows.find((row) => row.id === "clientHeaderProfile")!.selected, "recommended");
 		page().rows.find((row) => row.id === "providerName")!.edit!.apply("Keep this draft");
 		const concurrent = JSON.parse(await readFile(modelsPath, "utf8"));
 		concurrent.providers["saved-provider"].baseUrl = "https://changed.test/v1";
@@ -368,6 +374,38 @@ test("工作台删除：命令与持久化必须使用同一轮加载的模块",
 		await page().actions.find((action) => action.key === "d")!.run();
 		assert.deepEqual(page().rows, []);
 		assert.deepEqual(JSON.parse(await readFile(join(agentDir, "models.json"), "utf8")).providers.fixture.models, []);
+
+		await page().back();
+		await page().actions.find((action) => action.key === "p")!.run();
+		const template = page().actions.find((action) => action.key === "t")!.run();
+		window!.handleInput("\r");
+		await template;
+		assert.equal(page().dirty, true, "套用模板属于未保存修改");
+		await page().rows.find((row) => row.id === "enabled")!.adjust!(1);
+		assert.match(page().rows.find((row) => row.id === "previewResult")!.value!, /已停用/);
+		await page().save!();
+		assert.equal(page().dirty, false);
+		await page().back();
+		assert.equal(page().rows.length, 1);
+		const toggle = () => page().actions.find((action) => action.key === "x")!.run();
+		await toggle();
+		const first = window!;
+		await loaded.extensions[0]!.commands.get("model-manager")!.handler("", ctx);
+		try {
+			await page().actions.find((action) => action.key === "p")!.run();
+			assert.match(page().rows[0]!.label, /^●/);
+			const firstPage = (first as unknown as { getView(): WorkbenchView }).getView().page;
+			await firstPage.actions.find((action) => action.key === "x")!.run();
+			await assert.rejects(async () => toggle(), /其他地方更改/);
+			await page().back();
+			await page().actions.find((action) => action.key === "p")!.run();
+			assert.match(page().rows[0]!.label, /^○/, "另一窗口停用后不能被旧画面反向启用");
+		} finally {
+			window!.dispose();
+			window = first;
+		}
+		await page().actions.find((action) => action.key === "d")!.run();
+		assert.deepEqual(page().rows, [], "从工作台确认删除时应以状态文档校验目标");
 	} finally {
 		window?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
