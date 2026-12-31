@@ -17,6 +17,7 @@ import {
 	persistProviderRenameConfiguration,
 } from "./configuration-persistence.ts";
 import {
+	createNativeModelRuntime,
 	enableModelForNextPiStart,
 	removeModelFromNextPiStart,
 	removeProviderFromNextPiStart,
@@ -63,8 +64,9 @@ async function synchronizeModelAvailability(
 ): Promise<void> {
 	const fullId = getModelFullId(providerId, modelId);
 	try {
-		const enableOutcome = await enableModelForNextPiStart(ctx.cwd, fullId, replacedFullId);
-		const verification = await verifyNativeModelAvailable(ctx, providerId, modelId);
+		const runtime = await createNativeModelRuntime();
+		const enableOutcome = await enableModelForNextPiStart(ctx.cwd, fullId, runtime, replacedFullId);
+		const verification = await verifyNativeModelAvailable(ctx, providerId, modelId, runtime);
 		const enableNote = formatEnableNote(enableOutcome.mode, enableOutcome.scope);
 		if (verification.ok) {
 			result.messages[0] = t("{messagePrefix} {fullId}（{availability}）", { messagePrefix: t("已保存并启用模型"), fullId, availability: enableNote });

@@ -12,11 +12,13 @@ const cwd = join(rootDir, "project");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
 const {
+	createNativeModelRuntime,
 	enableModelForNextPiStart,
 	removeModelFromNextPiStart,
 	removeProviderFromNextPiStart,
 	replaceProviderInEnabledModelsForNextPiStart,
 } = await import("../models-json-sync.ts");
+const runtime = await createNativeModelRuntime();
 
 interface TestSettingsFileLock {
 	lock(path: string, options: { realpath: false }): Promise<() => Promise<void>>;
@@ -49,8 +51,8 @@ test("并发 enabledModels 更新在配置锁内重读，不丢失先完成的�
 	await writeJson(globalPath, { enabledModels: ["seed/model"] });
 
 	await Promise.all([
-		enableModelForNextPiStart(cwd, "managed/alpha"),
-		enableModelForNextPiStart(cwd, "managed/beta"),
+		enableModelForNextPiStart(cwd, "managed/alpha", runtime),
+		enableModelForNextPiStart(cwd, "managed/beta", runtime),
 	]);
 
 	const settings = await readJson(globalPath);
@@ -64,7 +66,7 @@ test("enabledModels 写入遵守 Pi 使用的 proper-lockfile", async () => {
 	await writeJson(globalPath, { enabledModels: ["seed/model"] });
 	const release = await settingsFileLock.lock(globalPath, { realpath: false });
 	let completed = false;
-	const update = enableModelForNextPiStart(cwd, "managed/locked").then((outcome) => {
+	const update = enableModelForNextPiStart(cwd, "managed/locked", runtime).then((outcome) => {
 		completed = true;
 		return outcome;
 	});

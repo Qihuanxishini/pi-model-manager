@@ -10,7 +10,7 @@
 //     （由调用方从 catalog 边界传入，避免本纯函数模块依赖 Pi 运行时 API）
 
 import { validateHeaderName, validateHeaderValue } from "node:http";
-import { cloneJson, cloneStringRecord, copyNativeModelOptions, hasStringRecordEntries, trimOrFallback } from "./common.ts";
+import { cloneJson, cloneStringRecord, copyNativeModelOptions, copyStringRecord, hasStringRecordEntries, isObjectRecord, trimOrFallback } from "./common.ts";
 import {
 	getConfigValueEnvVarNames,
 	getSingleConfigValueEnvVarName,
@@ -163,6 +163,7 @@ export function createModelDraftFromStoredModel(
 	model: StoredModel,
 ): ModelDraft {
 	const effectiveApi = model.api ?? stored.api;
+	const override = stored.modelOverrides?.[model.id];
 	const modelAdaptiveOverride = model.compat?.forceAdaptiveThinking;
 	const usesAdaptiveThinking = modelAdaptiveOverride === true
 		|| (modelAdaptiveOverride === undefined && stored.compat?.forceAdaptiveThinking === true);
@@ -171,6 +172,7 @@ export function createModelDraftFromStoredModel(
 		providerManaged: stored.managed,
 		providerHeaders: cloneStringRecord(stored.headers),
 		modelHeaders: cloneStringRecord(model.headers),
+		modelOverrideHeaders: isObjectRecord(override) ? copyStringRecord(override.headers) : undefined,
 		api: effectiveApi,
 		baseUrl: stored.managed
 			? model.baseUrl ?? stored.baseUrl
@@ -346,12 +348,12 @@ function buildProviderFromDraft(
 		clientHeaderProfile: draft.clientHeaderProfile,
 		models: (current?.models ?? []).map((model) => {
 			const nextModel = keepModelFieldsSupportedByApi(model, draft.api);
-			if (current && !current.managed && (model.baseUrl
+			if (current && !current.managed && (model.baseUrl !== undefined
 				|| (!apiChanged && draft.baseUrl === fromNativeBaseUrl(current.api, current.baseUrl)))) {
 				const api = model.api ?? current.api;
 				const baseUrl = fromNativeBaseUrl(api, model.baseUrl ?? current.baseUrl);
-				if (baseUrl !== draft.baseUrl) nextModel.baseUrl = baseUrl;
-				else delete nextModel.baseUrl;
+				// [喵喵喵]: 显式地址即使与接入地址相同，也不能在接管时改成继承。
+				if (model.baseUrl !== undefined || baseUrl !== draft.baseUrl) nextModel.baseUrl = baseUrl;
 			}
 			return nextModel;
 		}),

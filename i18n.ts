@@ -268,6 +268,7 @@ const ENGLISH_MESSAGES = {
 	"{label} 未找到模型 {fullId}": "{label} could not find model {fullId}",
 	"{label} 找到模型 {fullId}，但 API key 未配置或不可解析": "{label} found model {fullId}, but its API key is missing or cannot be resolved",
 	"{label} 请求认证解析失败：{error}": "{label} failed to resolve request authentication: {error}",
+	"按保存后的 enabledModels 解析，未选中模型 {fullId}": "The saved enabledModels settings do not select {fullId}",
 	"当前会话 registry": "Current session registry",
 	"原生 models.json registry": "Native models.json registry",
 	"原生 models.json registry 校验失败：{error}": "Native models.json registry verification failed: {error}",

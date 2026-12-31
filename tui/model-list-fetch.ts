@@ -141,6 +141,7 @@ export interface FetchModelIdsParams {
 	providerManaged?: boolean;
 	providerHeaders?: Record<string, string>;
 	modelHeaders?: Record<string, string>;
+	modelOverrideHeaders?: Record<string, string>;
 	api: ApiKind;
 	baseUrl: string;
 	apiKey: string;
@@ -169,7 +170,9 @@ async function fetchModelIdsWithSignal(
 		{ headers: params.modelHeaders },
 		{},
 	);
-	const auth = await resolveFetchAuth(params, modelHeaders, signal);
+	// [喵喵喵]: Pi 在模型显式头和自定义方案之后叠加 modelOverrides，再解析配置引用。
+	const headersForAuth = mergeModelRequestHeaders(modelHeaders, params.modelOverrideHeaders);
+	const auth = await resolveFetchAuth(params, headersForAuth, signal);
 	redactionSecrets.push(...auth.redactionSecrets);
 	const defaults: Record<string, string> = { accept: "application/json" };
 	if (params.api === "anthropic-messages") {
@@ -209,6 +212,7 @@ export async function fetchModelIds(
 		params.apiKey.trim(),
 		...collectSensitiveHeaderValues(params.providerHeaders),
 		...collectSensitiveHeaderValues(params.modelHeaders),
+		...collectSensitiveHeaderValues(params.modelOverrideHeaders),
 		...collectSensitiveHeaderValues(params.customClientHeaders),
 	].filter(Boolean);
 	try {

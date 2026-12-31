@@ -136,7 +136,7 @@ class WorkbenchController {
 			: {};
 		const signature = JSON.stringify([
 			api, draft.baseUrl, draft.apiKey, draft.authHeader,
-			draft.providerManaged, draft.providerHeaders, draft.modelHeaders,
+			draft.providerManaged, draft.providerHeaders, draft.modelHeaders, draft.modelOverrideHeaders,
 			draft.clientHeaderProfile, draft.requestHeaderProfileId ?? "", customClientHeaders,
 			draft.httpProxyEnabled, draft.httpProxyUrl,
 		]);

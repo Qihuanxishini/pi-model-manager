@@ -5,9 +5,40 @@ import { once } from "node:events";
 import test from "node:test";
 import { fetchModelIds, type FetchModelIdsParams } from "../tui/model-list-fetch.ts";
 import { closeProviderProxyAgents } from "../provider-proxy.ts";
-import type { ApiKind } from "../types.ts";
+import { createModelDraftFromStoredModel } from "../state-document.ts";
+import type { ApiKind, StoredProvider } from "../types.ts";
 
 const realRuntime = process.env.PI_MODEL_MANAGER_REAL_RUNTIME === "1";
+
+test("真实 Pi：模型发现优先解析当前模型的 modelOverrides.headers，不污染同接入其它模型", { skip: !realRuntime }, async (t) => {
+	const api = "openai-responses";
+	const provider: StoredProvider = {
+		name: "Discovery", api, baseUrl: "https://gateway.invalid/v1", apiKey: "fixture-only", managed: true,
+		headers: { "X-Route": "default" }, clientHeaderProfile: "custom", customClientHeaders: { "x-route": "profile" },
+		models: ["first", "second"].map((id) => ({ id, headers: { "x-route": "basic" }, reasoning: false, input: ["text"],
+			contextWindow: 8192, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
+		modelOverrides: { first: { headers: { "X-Route": "specific", "x-zone": "${PI_MODEL_MANAGER_TEST_ZONE}" } } },
+	};
+	const captured: Headers[] = [];
+	t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+		captured.push(new Headers(init.headers));
+		return Response.json({ data: [{ id: "first" }] });
+	});
+	const previous = process.env.PI_MODEL_MANAGER_TEST_ZONE;
+	process.env.PI_MODEL_MANAGER_TEST_ZONE = "resolved-zone";
+	try {
+		for (const managed of [true, false]) for (const model of provider.models) {
+			const draft = createModelDraftFromStoredModel("fixture", { ...provider, managed }, model);
+			assert.equal((await fetchModelIds({ ...draft, api })).status, "loaded");
+		}
+		assert.deepEqual(captured.map((headers) => [headers.get("x-route"), headers.get("x-zone")]), [
+			["specific", "resolved-zone"], ["profile", null], ["specific", "resolved-zone"], ["basic", null],
+		]);
+	} finally {
+		if (previous === undefined) delete process.env.PI_MODEL_MANAGER_TEST_ZONE;
+		else process.env.PI_MODEL_MANAGER_TEST_ZONE = previous;
+	}
+});
 
 test("真实 Pi：四协议发现保留端点和显式头，失败不猜地址，取消可传递", { skip: !realRuntime, timeout: 20_000 }, async () => {
 	const captured: { url: string; headers: Record<string, unknown> }[] = [];

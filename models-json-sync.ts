@@ -9,14 +9,15 @@ import {
 	getAgentDir,
 	ModelRegistry,
 	ModelRuntime,
+	resolveModelScopeWithDiagnostics,
+	SettingsManager,
 	type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import settingsFileLock from "proper-lockfile";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { minimatch } from "minimatch";
 import { atomicWriteText } from "./atomic-write.ts";
-import { cloneJson, copyNativeModelOptions, formatUnknownError, getModelFullId, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
+import { cloneJson, copyNativeModelOptions, copyStringRecord, formatUnknownError, getModelFullId, isObjectRecord, stringifyJson, stripJsonNoise } from "./common.ts";
 import { withConfigurationLock } from "./configuration-lock.ts";
 import { readStableTextFileSnapshot } from "./file-snapshot.ts";
 import { t } from "./i18n.ts";
@@ -55,15 +56,6 @@ interface EnabledModelUpdate {
 
 function copyRecord(value: unknown): Record<string, unknown> | undefined {
 	return isObjectRecord(value) ? cloneJson(value) : undefined;
-}
-
-function copyStringRecord(value: unknown): Record<string, string> | undefined {
-	if (!isObjectRecord(value)) return undefined;
-	const record: Record<string, string> = {};
-	for (const [key, item] of Object.entries(value)) {
-		if (typeof item === "string") record[key] = item;
-	}
-	return Object.keys(record).length > 0 ? record : undefined;
 }
 
 function copyCost(value: StoredModel["cost"]): ModelsJsonModelEntry["cost"] {
@@ -262,29 +254,28 @@ function dedupeModelPatterns(patterns: string[]): string[] {
 	return next;
 }
 
-function enabledModelPatternMatches(pattern: string, fullModelId: string): boolean {
-	const slashIndex = fullModelId.indexOf("/");
-	const modelId = slashIndex >= 0 ? fullModelId.slice(slashIndex + 1) : fullModelId;
-	return minimatch(fullModelId, pattern, { nocase: true })
-		|| minimatch(modelId, pattern, { nocase: true });
+async function scopeIncludesModel(runtime: ModelRuntime, patterns: string[], fullModelId: string): Promise<boolean> {
+	// [喵喵喵]: Pi 优先解析精确引用，再做通配或模糊匹配；模型 ID 本身也可以含 / 和 [1m]。
+	const { scopedModels } = await resolveModelScopeWithDiagnostics(patterns, runtime);
+	return scopedModels.some(({ model }) => getModelFullId(model.provider, model.id) === fullModelId);
 }
 
 function sameModelPatternBase(left: string, right: string): boolean {
 	return left.toLowerCase() === right.toLowerCase();
 }
 
-function upsertEnabledModelPattern(patterns: string[], fullModelId: string, replacedFullModelId?: string): string[] {
-	let covered = patterns.some((pattern) => enabledModelPatternMatches(splitThinkingSuffix(pattern).base, fullModelId));
-	const next = patterns.map((pattern) => {
+async function upsertEnabledModelPattern(
+	runtime: ModelRuntime,
+	patterns: string[],
+	fullModelId: string,
+	replacedFullModelId?: string,
+): Promise<string[]> {
+	const next = replacedFullModelId ? dedupeModelPatterns(patterns.map((pattern) => {
 		const { base, suffix } = splitThinkingSuffix(pattern);
-		if (replacedFullModelId && sameModelPatternBase(base, replacedFullModelId)) {
-			covered = true;
-			return `${fullModelId}${suffix}`;
-		}
-		return pattern;
-	});
-	if (!covered) next.push(fullModelId);
-	return dedupeModelPatterns(next);
+		return sameModelPatternBase(base, replacedFullModelId) ? `${fullModelId}${suffix}` : pattern;
+	})) : patterns;
+	if (next.includes(fullModelId) || await scopeIncludesModel(runtime, next, fullModelId)) return next;
+	return [...next, fullModelId];
 }
 
 function removeEnabledModelPatterns(patterns: string[], fullModelIds: readonly string[]): string[] {
@@ -305,10 +296,12 @@ interface LockedSettingsUpdate {
 	outcome: EnabledModelUpdate;
 }
 
+type UpdatePatterns = (patterns: string[]) => string[] | Promise<string[]>;
+
 async function updateLockedSettings(
 	path: string,
 	scope: "global" | "project",
-	update: (patterns: string[]) => string[],
+	update: UpdatePatterns,
 ): Promise<LockedSettingsUpdate> {
 	const initialSnapshot = await readStableTextFileSnapshot(path);
 	if (initialSnapshot.source === undefined) {
@@ -326,7 +319,7 @@ async function updateLockedSettings(
 		if (!Array.isArray(current)) return { configured: false, outcome: { mode: "all-enabled" } };
 		const patterns = current.filter((item): item is string => typeof item === "string");
 		if (patterns.length === 0) return { configured: true, outcome: { mode: "all-enabled" } };
-		const next = update(patterns);
+		const next = await update(patterns);
 		if (JSON.stringify(next) === JSON.stringify(patterns)) {
 			return { configured: true, outcome: { mode: "unchanged", scope } };
 		}
@@ -344,7 +337,7 @@ async function updateLockedSettings(
 
 async function updateEnabledModelsForNextPiStart(
 	cwd: string,
-	update: (patterns: string[]) => string[],
+	update: UpdatePatterns,
 ): Promise<EnabledModelUpdate> {
 	const projectUpdate = await updateLockedSettings(join(cwd, CONFIG_DIR_NAME, "settings.json"), "project", update);
 	if (projectUpdate.configured) return projectUpdate.outcome;
@@ -354,11 +347,12 @@ async function updateEnabledModelsForNextPiStart(
 export async function enableModelForNextPiStart(
 	cwd: string,
 	fullModelId: string,
+	runtime: ModelRuntime,
 	replacedFullModelId?: string,
 ): Promise<EnabledModelUpdate> {
 	return withConfigurationLock(() => updateEnabledModelsForNextPiStart(
 		cwd,
-		(patterns) => upsertEnabledModelPattern(patterns, fullModelId, replacedFullModelId),
+		(patterns) => upsertEnabledModelPattern(runtime, patterns, fullModelId, replacedFullModelId),
 	));
 }
 
@@ -426,23 +420,34 @@ async function verifyRegistryModel(
 	return warnings;
 }
 
-// 当前 registry 已在持久化边界 reload；独立 runtime 校验保证下次启动仍可从原生 models.json 解析。
+// [喵喵喵]: 同步与校验共用落盘后的原生目录，避免当前会话的临时注册影响重启范围。
+export function createNativeModelRuntime(): Promise<ModelRuntime> {
+	const agentDir = getAgentDir();
+	return ModelRuntime.create({
+		authPath: join(agentDir, "auth.json"),
+		modelsPath: join(agentDir, "models.json"),
+		allowModelNetwork: false,
+	});
+}
 export async function verifyNativeModelAvailable(
 	ctx: ExtensionCommandContext,
 	providerId: string,
 	modelId: string,
+	runtime: ModelRuntime,
 ): Promise<NativeModelVerification> {
 	const warnings: string[] = [];
 	warnings.push(...await verifyRegistryModel(t("当前会话 registry"), ctx.modelRegistry, providerId, modelId));
 	try {
-		const agentDir = getAgentDir();
-		const runtime = await ModelRuntime.create({
-			authPath: join(agentDir, "auth.json"),
-			modelsPath: join(agentDir, "models.json"),
-			allowModelNetwork: false,
-		});
 		const registry = new ModelRegistry(runtime);
 		warnings.push(...await verifyRegistryModel(t("原生 models.json registry"), registry, providerId, modelId));
+		const settings = SettingsManager.create(ctx.cwd);
+		const [failure] = settings.drainErrors();
+		if (failure) throw failure.error;
+		const patterns = settings.getEnabledModels();
+		const fullId = getModelFullId(providerId, modelId);
+		if (patterns?.length && !await scopeIncludesModel(runtime, patterns, fullId)) {
+			warnings.push(t("按保存后的 enabledModels 解析，未选中模型 {fullId}", { fullId }));
+		}
 	} catch (error) {
 		warnings.push(t("原生 models.json registry 校验失败：{error}", { error: formatUnknownError(error) }));
 	}

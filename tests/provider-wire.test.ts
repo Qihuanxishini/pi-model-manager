@@ -70,6 +70,41 @@ async function writeStateFixture(state: StateDocument): Promise<string> {
 	return MODELS_JSON_PATH;
 }
 
+test("真实 Pi：保存模型按重启目录核对 enabledModels，区分同名路径和字面方括号", { skip: !realRuntime }, async (t) => {
+	const { ModelRegistry, resolveModelScopeWithDiagnostics } = await import("@earendil-works/pi-coding-agent");
+	const { readState } = await import("../state-store.ts");
+	const { createModelDraftForStoredProvider } = await import("../state-document.ts");
+	const { saveModelConfiguration } = await import("../model-mutations.ts");
+	const { verifyNativeModelAvailable } = await import("../models-json-sync.ts");
+	const modelsPath = await writeStateFixture({ version: 2, providers: {}, managedProviderIds: [], requestHeaderProfiles: {} });
+	const settingsPath = resolve(agentDir, "settings.json");
+	const connection = { api: "openai-responses", baseUrl: "https://fixture.invalid/v1", apiKey: "fixture-only" };
+	await writeFile(modelsPath, JSON.stringify({ providers: {
+		origin: { ...connection, models: [{ id: "gpt-5" }] },
+		gateway: { ...connection, models: [{ id: "seed" }] },
+	} }));
+	const patterns = ["origin/gpt-5", "model[1m]:high", "gateway/other-*"];
+	await writeFile(settingsPath, JSON.stringify({ enabledModels: patterns }));
+	t.after(() => rm(settingsPath));
+	const load = () => ModelRuntime.create({ credentials: emptyCredentials, modelsPath, allowModelNetwork: false });
+	const ctx = { cwd: agentDir, modelRegistry: new ModelRegistry(await load()) } as any;
+	for (const modelId of ["origin/gpt-5", "model[1m]", "model1", "other-id"]) {
+		const baseline = await readState();
+		const draft = { ...createModelDraftForStoredProvider("gateway", baseline.providers.gateway!), modelId };
+		const result = await saveModelConfiguration({} as any, ctx, draft, undefined, baseline);
+		assert.deepEqual(result.warnings, []);
+	}
+	const saved = JSON.parse(await readFile(settingsPath, "utf8")).enabledModels;
+	assert.deepEqual(saved, [...patterns, "gateway/origin/gpt-5", "gateway/model1"]);
+	const { scopedModels } = await resolveModelScopeWithDiagnostics(saved, await load());
+	assert.deepEqual(scopedModels.filter(({ model }) => model.provider === "gateway").map(({ model }) => model.id).sort(),
+		["model1", "model[1m]", "origin/gpt-5", "other-id"]);
+	await writeFile(settingsPath, JSON.stringify({ enabledModels: patterns }));
+	const verification = await verifyNativeModelAvailable(ctx, "gateway", "origin/gpt-5", await load());
+	assert.equal(verification.ok, false);
+	assert.match(verification.warnings.join("\n"), /enabledModels/);
+});
+
 test("真实 Pi：原生接入先添加再删除协议来源，保留连接且不继承目标覆盖项", { skip: !realRuntime, timeout: 15_000 }, async () => {
 	const { readState, readConfigurationSnapshot } = await import("../state-store.ts");
 	const { createModelDraftForStoredProvider } = await import("../state-document.ts");

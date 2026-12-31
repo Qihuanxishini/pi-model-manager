@@ -6,7 +6,7 @@ import type { StateDocument, StoredProvider } from "../types.ts";
 
 const agentDir = await mkdtemp(resolve(".test-endpoint-migration-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
-const { STATE_DIR, STATE_PATH, serializeMetadataState } = await import("../state-metadata-store.ts");
+const { STATE_DIR, STATE_PATH, createEmptyMetadata, serializeMetadataState } = await import("../state-metadata-store.ts");
 const { MODELS_JSON_PATH } = await import("../models-json-manager.ts");
 const { readState, buildStateDocumentFromModelsJson } = await import("../state-store.ts");
 const { buildSynchronizedModelsDocument } = await import("../models-json-sync.ts");
@@ -118,6 +118,22 @@ test("接管原生 Anthropic 接入保留其原有聊天地址和混合协议模
 	assert.equal(redirected.providers.managed!.baseUrl, draft.baseUrl);
 	assert.equal(redirected.providers.managed!.models[0]!.baseUrl, undefined);
 	assert.equal(redirected.providers.managed!.models[1]!.baseUrl, undefined);
+});
+
+test("首次接管后再改接入地址，只让未指定端点的模型跟随", async () => {
+	const baseUrl = "https://gw.test/tenant";
+	const source = { providers: { managed: { api: "anthropic-messages", baseUrl, models: [
+		{ id: "inherit" }, { id: "pinned", baseUrl }, { id: "other", baseUrl: "https://other.test/api" },
+	] } } };
+	const original = await buildStateDocumentFromModelsJson(source, createEmptyMetadata());
+	const draft = createProviderDraftFromStored("managed", original.providers.managed!);
+	const adopted = upsertProviderInDocument(original, "managed", draft);
+	const native = buildSynchronizedModelsDocument(adopted, source);
+	const loaded = await buildStateDocumentFromModelsJson(native, JSON.parse(serializeMetadataState(adopted)));
+	const moved = upsertProviderInDocument(loaded, "managed", { ...draft, baseUrl: "https://new.test/v1" });
+	const saved = buildSynchronizedModelsDocument(moved, native).providers.managed!;
+	assert.equal(saved.baseUrl, "https://new.test");
+	assert.deepEqual(saved.models!.map((model) => model.baseUrl), [undefined, baseUrl, "https://other.test/api"]);
 });
 
 test("fromNativeBaseUrl 与 switchProviderDraftApiPreset 在非法 URL 下安全降级不崩溃", async () => {

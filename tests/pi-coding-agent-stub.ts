@@ -34,6 +34,12 @@ export class ModelRuntime {
 	}
 }
 
+export async function resolveModelScopeWithDiagnostics(patterns: string[], runtime: ModelRuntime) {
+	// [喵喵喵]: 桩只处理精确 ID；完整匹配规则由真实 Pi 的 wire 测试覆盖。
+	const matches = runtime.getModels().filter((model) => patterns.includes(`${model.provider}/${model.id}`));
+	return { scopedModels: matches.map((model) => ({ model })), diagnostics: [] };
+}
+
 export class ModelRegistry {
 	constructor(_runtime: unknown) {}
 }

@@ -136,6 +136,7 @@ export interface ModelDraft {
 	/** 模型发现沿用的原生头，不作为表单可编辑字段。 */
 	providerHeaders?: Record<string, string>;
 	modelHeaders?: Record<string, string>;
+	modelOverrideHeaders?: Record<string, string>;
 	/** 模型的实际协议，包括 Pi 支持但不在接入预设中的原生协议。 */
 	api: string;
 	baseUrl: string;

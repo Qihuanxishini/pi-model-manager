@@ -31,6 +31,15 @@ export function formatUnknownError(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+export function copyStringRecord(value: unknown): Record<string, string> | undefined {
+	if (!isObjectRecord(value)) return undefined;
+	const record: Record<string, string> = {};
+	for (const [key, item] of Object.entries(value)) {
+		if (typeof item === "string") record[key] = item;
+	}
+	return Object.keys(record).length > 0 ? record : undefined;
+}
+
 export function cloneStringRecord(record: Record<string, string> | undefined): Record<string, string> {
 	return { ...(record ?? {}) };
 }
