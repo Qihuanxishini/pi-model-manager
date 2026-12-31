@@ -2,13 +2,13 @@
 
 [English](./README.en.md) · 简体中文
 
-[![Pi](https://img.shields.io/badge/Pi-%3E%3D1.10.0%20%3C2-6f42c1)](https://github.com/earendil-works/pi)
+[![Pi](https://img.shields.io/badge/Pi-%3E%3D1.12.0%20%3C2-6f42c1)](https://github.com/earendil-works/pi)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/pi-model-manager?color=2f81f7)](https://www.npmjs.com/package/pi-model-manager)
 
 一个面向 [Pi](https://github.com/earendil-works/pi) 的 TUI 模型与接入管理扩展。它以 Pi 原生 `models.json` 为模型配置的唯一权威来源，并提供接入/模型编辑、请求头身份、代理路由和协议兼容配置。
 
-> 本扩展要求 Pi `>=1.10.0 <2`，Node.js `22.x >=22.21.0` 或 `>=24.5.0`。Windows 配置锁需要 PowerShell 7（`pwsh`）。接入代理不支持 Bun。
+> 本扩展要求 Pi `>=1.12.0 <2`，Node.js `22.x >=22.21.0` 或 `>=24.5.0`。Windows 配置锁需要 PowerShell 7（`pwsh`）。接入代理不支持 Bun。
 
 ## 操作窗口
 
@@ -267,9 +267,9 @@ ${ANTHROPIC_API_KEY}
 
 | 组件 | 要求 |
 | --- | --- |
-| `@earendil-works/pi-coding-agent` | `>=1.10.0 <2` |
-| `@earendil-works/pi-ai` | `>=1.10.0 <2` |
-| `@earendil-works/pi-tui` | `>=1.10.0 <2` |
+| `@earendil-works/pi-coding-agent` | `>=1.12.0 <2` |
+| `@earendil-works/pi-ai` | `>=1.12.0 <2` |
+| `@earendil-works/pi-tui` | `>=1.12.0 <2` |
 | 运行模式 | `/model-manager` 需要 Pi TUI |
 
 默认 TUI 文案为简体中文；可在主面板按 `L` 切换为 English。
@@ -285,7 +285,7 @@ pi -e .
 
 扩展由 Pi 直接加载 TypeScript 入口，不需要单独构建步骤。开发时请勿提交 `state.json`、`bootstrap-meta.json`、`node_modules` 或任何请求捕获数据。
 
-测试分为替身测试和真实宿主测试，当前真实宿主验证基线为 Pi `1.10.0`：
+测试分为替身测试和真实宿主测试，当前真实宿主验证基线为 Pi `1.12.0`：
 
 ```bash
 npm test

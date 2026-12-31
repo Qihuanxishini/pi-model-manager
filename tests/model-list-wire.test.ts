@@ -21,7 +21,7 @@ test("真实 Pi：四协议发现保留端点和显式头，失败不猜地址�
 	const server = createServer((req, res) => {
 		const headers = { ...req.headers };
 		const url = String(headers["x-test-target-url"] ?? req.url);
-		for (const name of ["x-test-target-url", "host", "connection", "proxy-connection", "content-length", "transfer-encoding"]) delete headers[name];
+		for (const name of ["x-test-target-url", "host", "connection", "proxy-connection", "content-length", "transfer-encoding", "sec-fetch-mode"]) delete headers[name];
 		captured.push({ url, headers });
 		onRequest();
 		if (oversized) {

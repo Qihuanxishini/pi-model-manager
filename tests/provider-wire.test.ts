@@ -481,7 +481,7 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 			for await (const chunk of req) body += chunk;
 			const headers = { ...req.headers };
 			const url = String(headers["x-test-target-url"] ?? req.url);
-			for (const name of ["x-test-target-url", "host", "connection", "proxy-connection", "content-length", "transfer-encoding"]) delete headers[name];
+			for (const name of ["x-test-target-url", "host", "connection", "proxy-connection", "content-length", "transfer-encoding", "sec-fetch-mode"]) delete headers[name];
 			captured.push({ url, headers, body: JSON.parse(body) });
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.end(sse(api));

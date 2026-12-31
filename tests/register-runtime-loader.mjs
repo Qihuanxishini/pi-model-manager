@@ -1,3 +1,6 @@
+import { install } from "undici";
+
+install();
 import { register } from "node:module";
 
 if (!process.env.PI_TEST_RUNTIME_ROOT) throw new Error("Set PI_TEST_RUNTIME_ROOT to the installed pi-coding-agent package directory");
