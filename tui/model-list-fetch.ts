@@ -5,7 +5,7 @@ import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { createIsolatedModelRuntime } from "../builtin-model-catalog.ts";
 import { formatUnknownError } from "../common.ts";
 import { t } from "../i18n.ts";
-import { openTemporaryLocalProxyRoute, type TemporaryLocalProxyRoute } from "../local-proxy-service.ts";
+import { createProviderProxyFetch } from "../provider-proxy.ts";
 import { mergeModelRequestHeaders } from "../presets/client-headers.ts";
 import { buildModelRequestHeaders } from "../model-request-headers.ts";
 import { appendUrlPath, resolveRuntimeBaseUrl, validateRequestBaseUrl } from "../runtime-base-url.ts";
@@ -81,24 +81,6 @@ async function resolveFetchAuth(
 	};
 }
 
-interface ModelListProxyConfig {
-	providerId: string;
-	proxyUrl: string;
-}
-
-async function openProxyRouteWithSignal(
-	proxyConfig: ModelListProxyConfig,
-	url: string,
-	signal: AbortSignal,
-): Promise<TemporaryLocalProxyRoute> {
-	const routePromise = openTemporaryLocalProxyRoute(proxyConfig.providerId, url, proxyConfig.proxyUrl);
-	try {
-		return await waitWithSignal(routePromise, signal);
-	} catch (error) {
-		routePromise.then((route) => route.close(), () => undefined);
-		throw error;
-	}
-}
 
 async function requestModelPage(
 	url: URL,
@@ -106,10 +88,11 @@ async function requestModelPage(
 	signal: AbortSignal,
 	redactionSecrets: readonly string[],
 	budget: { bytes: number },
+	fetchImpl: typeof fetch,
 ): Promise<unknown> {
 	throwIfAborted(signal);
-	// [喵喵喵]: 直连也不能自动跳转；fetch 跨域只会剥离部分标准认证头，不会剥离 x-api-key / x-goog-api-key。
-	const response = await fetch(url, { headers, signal, redirect: "manual" });
+	// [喵喵喵]: 显式禁止跳转；配置代理时 createProviderProxyFetch 还会拦截带 Location 的全部 3xx。
+	const response = await fetchImpl(url, { headers, signal, redirect: "manual" });
 	const text = await readBoundedResponseText(response, signal, budget);
 	if (!response.ok) {
 		const reason = response.status === 401 || response.status === 403 ? t("认证失败，请检查 API key 和认证头")
@@ -125,37 +108,34 @@ async function requestModelIds(
 	url: string,
 	headers: Record<string, string>,
 	api: ApiKind,
-	proxyConfig: ModelListProxyConfig | undefined,
+	proxyUrl: string | undefined,
 	signal: AbortSignal,
 	redactionSecrets: readonly string[],
 ): Promise<string[]> {
 	throwIfAborted(signal);
-	let temporaryProxyRoute: TemporaryLocalProxyRoute | undefined;
+	const endpoint = new URL(url);
+	const budget = { bytes: 0, count: 0 };
+	const cursors = new Set<string>();
+	const ids = new Set<string>();
+	const proxyFetch = proxyUrl !== undefined ? createProviderProxyFetch(proxyUrl, globalThis.fetch, signal) : undefined;
+	const fetchImpl = proxyFetch ?? globalThis.fetch;
 	try {
-		temporaryProxyRoute = proxyConfig
-			? await openProxyRouteWithSignal(proxyConfig, url, signal)
-			: undefined;
-		const endpoint = new URL(temporaryProxyRoute?.url ?? url);
-		const budget = { bytes: 0, count: 0 };
-		const cursors = new Set<string>();
-		const ids = new Set<string>();
 		for (let page = 1; page <= MAX_MODEL_LIST_PAGES; page++) {
-			const envelope = await requestModelPage(endpoint, headers, signal, redactionSecrets, budget);
+			const envelope = await requestModelPage(endpoint, headers, signal, redactionSecrets, budget, fetchImpl);
 			const cursor = nextModelPageCursor(envelope, api);
 			if (!cursor && page === 1) return extractValidatedModelIds(envelope, api);
 			for (const id of extractValidatedModelIds(envelope, api, budget)) ids.add(id);
 			if (!cursor) return [...ids].sort((a, b) => a.localeCompare(b));
 			if (cursors.has(cursor)) throw new Error(t("模型列表分页标记重复，无法获取完整列表"));
 			cursors.add(cursor);
-			// [喵喵喵]: 只把标记作为查询参数，所有页面共用原地址、认证、代理路由和资源上限。
+			// [喵喵喵]: 只把标记作为查询参数，所有页面共用原地址、认证、代理操作和资源上限。
 			endpoint.searchParams.set(api === "google-generative-ai" ? "pageToken" : "after_id", cursor);
 		}
 		throw new Error(t("模型列表超过 {maxPages} 页，无法获取完整列表", { maxPages: MAX_MODEL_LIST_PAGES }));
 	} finally {
-		temporaryProxyRoute?.close();
+		await proxyFetch?.close();
 	}
 }
-
 export interface FetchModelIdsParams {
 	providerId: string;
 	providerManaged?: boolean;
@@ -198,16 +178,14 @@ async function fetchModelIdsWithSignal(
 	} else if (params.api === "google-generative-ai") defaults["x-goog-api-key"] = auth.apiKey;
 	else defaults.authorization = `Bearer ${auth.apiKey}`;
 	const headers = mergeModelRequestHeaders(defaults, auth.headers)!;
-	const proxyConfig = params.httpProxyEnabled
-		? { providerId: params.providerId, proxyUrl: params.httpProxyUrl }
-		: undefined;
+	const proxyUrl = params.httpProxyEnabled ? params.httpProxyUrl : undefined;
 
 	// [喵喵喵]: 列表与聊天共享 API 根地址；错误不触发跨路径或跨认证形式的探测。
 	const modelIds = await requestModelIds(
 		appendUrlPath(resolveRuntimeBaseUrl(params.api, params.baseUrl), "models"),
 		headers,
 		params.api,
-		proxyConfig,
+		proxyUrl,
 		signal,
 		redactionSecrets,
 	);

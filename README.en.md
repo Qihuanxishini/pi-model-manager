@@ -132,7 +132,7 @@ The converted URL appears immediately in the form and, once saved, is shared by 
 
 Standard Anthropic endpoints are converted to Pi's native SDK representation in `models.json`, so they also work without the extension. Custom version paths use private `state.json` metadata and require the extension's transport adapter. Toggling the proxy changes only the transport route, preserving the final endpoint, application headers, and payload. Proxy failures are reported.
 
-Proxy egress uses native Node agents. Requests with the same provider, proxy URL, and upstream protocol can reuse connections. Changing the proxy URL sends new requests through a new pool; an old pool is reclaimed after 30 seconds with no active requests. Removing a temporary route does not interrupt SSE. Session shutdown aborts active forwarding and releases the pools. Whether switching nodes in a proxy client closes existing connections is controlled by that client; the extension does not monitor node selection.
+Proxy egress uses Node's request-level `ProxyAgent`. Each chat and each model-discovery operation owns an isolated proxy scope; discovery pagination and sequential retries within that operation can reuse connections, while cancelling one operation cannot affect another operation for the same provider. The scope destroys its Agent and aborts CONNECT/upstream TLS setup when the operation ends or is cancelled; session shutdown also reclaims every remaining in-flight proxy scope.
 
 ### Responses auto handoff
 

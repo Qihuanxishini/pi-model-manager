@@ -1,7 +1,7 @@
 // pi-model-manager 主入口
 //
-// factory 阶段（pi 会等待）读取配置并注册完整 provider，本地代理按请求启动。
-// session_start 核对配置与注册状态，session_shutdown 幂等关闭代理服务。
+// factory 阶段（pi 会等待）读取配置并注册完整 provider，接入代理的请求级 dispatcher 按需创建。
+// session_start 核对配置与注册状态，session_shutdown 幂等关闭代理 Agent。
 // 启动期通知用 session_start 事件 + ctx.ui.notify（factory 期没有 ctx）。
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -10,13 +10,13 @@ import { DEFAULT_UI_LANGUAGE, setUiLanguage, t } from "./i18n.ts";
 import { readUiLanguage } from "./ui-language-settings.ts";
 import { recoverPendingConfigurationTransaction, syncManagedThinkingMaps } from "./configuration-persistence.ts";
 import { resetClaudeCodeMetadataSession } from "./claude-code-compat.ts";
-import { closeLocalProxyServer } from "./local-proxy-service.ts";
+import { closeProviderProxyAgents } from "./provider-proxy.ts";
 import { registerAllFromState, registerCatalogFromState } from "./provider-registrar.ts";
 import { createRequestPipeline } from "./request-pipeline.ts";
 import { cleanRotationProgress, readRotationProgress } from "./session-rotation-store.ts";
 import { branchHandoffs, registerSessionHandoff } from "./session-handoff.ts";
 import { readState } from "./state-store.ts";
-import { showRotationProgress } from "./tui/handoff-panel.ts";
+import { rotationDetails, showRotationProgress } from "./tui/handoff-panel.ts";
 import { runWorkbench } from "./tui/workbench.ts";
 
 async function prepareConfiguration(): Promise<void> {
@@ -24,20 +24,23 @@ async function prepareConfiguration(): Promise<void> {
 	await syncManagedThinkingMaps();
 }
 
-async function rotationSummary(ctx: ExtensionCommandContext): Promise<[branch: string, ...progress: string[]]> {
+async function rotationSummary(ctx: ExtensionCommandContext) {
 	const { handoffCount, atLeast } = branchHandoffs(ctx.sessionManager);
 	const heading = t(atLeast ? "当前分支 · 已自动交接至少 {count} 次" : "当前分支 · 已自动交接 {count} 次", { count: handoffCount });
+	const branch = { heading, handoffs: `${atLeast ? "≥" : ""}${handoffCount}` };
 	const provider = ctx.model?.provider;
-	if (!provider) return [heading, t("当前未选择模型。")];
+	if (!provider) return { ...branch, status: t("当前未选择模型。") };
 	const sessionId = ctx.sessionManager.getSessionId();
 	const rule = (await readState()).providers[provider]?.sessionRotation;
-	if (!rule) return [heading, t("{provider} · 自动交接未开启", { provider })];
+	if (!rule) return { ...branch, provider, status: t("自动交接未开启") };
 	const [active] = readRotationProgress(sessionId, { provider, rule });
 	const target = active?.target ?? (rule.mode === "fixed" ? rule.interval : `${rule.min}–${rule.max}`);
-	const parts = [t("{provider} · 已发请求 {used}/{target}", { provider, used: active?.used ?? 0, target })];
-	if (active && active.total !== active.used) parts.push(t("累计请求 {total}", { total: active.total }));
-	if (active && active.used >= active.target) parts.push(t("等待安全交接"));
-	return [heading, ...parts];
+	const requests = `${active?.used ?? 0}/${target}`;
+	return {
+		...branch, provider, requests, status: t("已发请求 {requests}", { requests }),
+		total: active && active.total !== active.used ? t("累计请求 {total}", { total: active.total }) : undefined,
+		pending: active && active.used >= active.target ? t("等待安全交接") : undefined,
+	};
 }
 
 export default async function modelManagerExtension(pi: ExtensionAPI): Promise<void> {
@@ -61,6 +64,8 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	}
 
 	const requestPipeline = createRequestPipeline();
+	const rotationCommand = "model-manager-session-rotation";
+	const handoff = registerSessionHandoff(pi, rotationCommand);
 	pi.on("session_start", async (event, ctx) => {
 		resetClaudeCodeMetadataSession();
 		const errors = event.reason === "startup" ? startupErrors.splice(0) : [];
@@ -85,10 +90,8 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	pi.on("before_provider_headers", async (event, ctx) => requestPipeline.transformHeaders(event.headers, ctx));
 	pi.on("before_provider_request", async (event, ctx) => requestPipeline.transform(event.payload, ctx));
 	pi.on("session_shutdown", async () => {
-		await closeLocalProxyServer();
+		await closeProviderProxyAgents();
 	});
-	const rotationCommand = "model-manager-session-rotation";
-	const handoff = registerSessionHandoff(pi, rotationCommand);
 
 	pi.registerCommand("model-manager", {
 		description: t("模型接入与请求配置 / Model and provider settings"),
@@ -107,9 +110,9 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 			if (handoff && args === handoff.argument) return handoff.run(ctx);
 			if (!ctx.hasUI) return;
 			try {
-				const [branch, ...progress] = await rotationSummary(ctx);
-				if (ctx.mode === "tui") await showRotationProgress(ctx, branch, progress);
-				else ctx.ui.notify(`${branch}\n${progress.join(" · ")}`, "info");
+				const summary = await rotationSummary(ctx);
+				if (ctx.mode === "tui") await showRotationProgress(ctx, summary);
+				else ctx.ui.notify(`${summary.heading}\n${rotationDetails(summary).join(" · ")}`, "info");
 			} catch (error) {
 				ctx.ui.notify(t("无法读取轮换进度：{error}", { error: formatUnknownError(error) }), "error");
 			}

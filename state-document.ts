@@ -314,7 +314,7 @@ export function getProviderChangeWarnings(
 		changes.push(t("请求头"));
 	if ((current.httpProxyEnabled ?? false) !== draft.httpProxyEnabled
 		|| (current.httpProxyUrl?.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL) !== (draft.httpProxyUrl.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL)) {
-		changes.push(t("本机代理"));
+		changes.push(t("接入代理"));
 	}
 	if (changes.length === 0) return [];
 	return [t("将修改接入级配置：{changes}，会影响该接入下 {count} 个模型。", { changes: joinLocalizedList(changes), count: affected })];

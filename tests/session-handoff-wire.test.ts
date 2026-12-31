@@ -232,6 +232,52 @@ test("交接预览按流入顺序跟随末尾，回看不跳行，滚轮到边�
 	assert.equal(wheel(summary, -1), undefined);
 });
 
+test("交接进度：界面重置结束等待，选择框与已粘贴内容保留首个回车，短屏先显示请求和到期状态", { skip: !real, timeout: 3000 }, async () => {
+	const { showRotationProgress } = await import("../tui/handoff-panel.ts");
+	const { Editor, visibleWidth } = await import("@earendil-works/pi-tui");
+	let input: ((data: string) => { consume?: boolean } | undefined) | undefined;
+	let focus: unknown;
+	const tui = { terminal: { rows: 4 }, getFocusedComponent: () => focus, requestRender() {} };
+	const editor = new Editor(tui as any, { borderColor: (s: string) => s } as any);
+	const theme = { fg: (_key: string, text: string) => text, bold: (text: string) => text };
+	let view!: Component & { dispose(): void };
+	let completed = 0;
+	const show = () => showRotationProgress({ ui: {
+		onTerminalInput(handler: typeof input) { input = handler; return () => { input = undefined; }; },
+		custom(factory: any) {
+			return new Promise<void>((resolve) => {
+				view = factory(tui, theme, {}, () => { completed++; view.dispose(); resolve(); });
+			});
+		},
+	} } as any, {
+		heading: "当前分支 · 已自动交接 1 次", handoffs: "1", provider: "very-long-provider-".repeat(4),
+		status: "已发请求 25/24", requests: "25/24", pending: "等待安全交接",
+	});
+	focus = editor;
+	const reset = show();
+	const short = view.render(24);
+	assert.ok(short.length <= 4 && short.every((line) => visibleWidth(line) <= 24));
+	assert.match(short[0], /25\/24/);
+	assert.match(short[1], /等待安全交接/);
+	tui.terminal.rows = 24;
+	assert.match(view.render(60).join("\n"), /当前分支 · 已自动交接 1 次/);
+	view.dispose();
+	await reset;
+	assert.equal(completed, 1);
+	assert.equal(input, undefined);
+	for (const [target, text, key, consume] of [
+		[{}, "", "\r", false], [editor, "已粘贴", "\r", false], [editor, "", "\r", true],
+		[editor, "", "\x1b", true], [editor, "", "字", false], [editor, "", "\x1b[200~paste\x1b[201~", false],
+	] as const) {
+		focus = target;
+		const result = show();
+		editor.setText(text);
+		assert.equal(input!(key)?.consume, consume);
+		await result;
+		assert.equal(editor.getText(), text);
+		assert.equal(input, undefined);
+	}
+});
 test("接管选择框：普通中英文交给编辑器，有文字的回车不选择 Stay here，空回车和 Esc 仍交给原选择框", { skip: !real }, async () => {
 	const { HandoffPanel } = await import("../tui/handoff-panel.ts");
 	const { Editor } = await import("@earendil-works/pi-tui");

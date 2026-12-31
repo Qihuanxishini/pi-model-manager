@@ -91,7 +91,7 @@ function formatAuth(apiKey: string | undefined, details = false): Pick<FixedColu
 }
 
 function getProviderProxyText(provider: StoredProvider): string {
-	return provider.httpProxyEnabled ? t("代理") : ui("直连", "Direct");
+	return provider.httpProxyEnabled ? t("代理") : ui("随 Pi", "Use Pi");
 }
 
 function formatProviderHeaderProfile(

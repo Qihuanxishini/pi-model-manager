@@ -7,7 +7,6 @@ import { createIsolatedModelRuntime, isBuiltinProviderId } from "./builtin-model
 import { mergeCompatSettings } from "./compat-settings.ts";
 import { copyNativeModelOptions, formatUnknownError } from "./common.ts";
 import { t } from "./i18n.ts";
-import { removeProviderLocalProxyRoutes } from "./local-proxy-service.ts";
 import { mergeModelRequestHeaders } from "./presets/client-headers.ts";
 import { createProviderTransport } from "./provider-transport.ts";
 import { readCachedState } from "./state-cache.ts";
@@ -144,9 +143,8 @@ function buildModelConfig(provider: StoredProvider, model: StoredModel): Provide
 	};
 }
 
-/** 注销本扩展实际注册的动态 provider，并同步清理代理路由和回滚快照。 */
+/** 注销本扩展实际注册的动态 provider，并回滚对应配置快照。 */
 export function unregisterManagedProvider(pi: ExtensionAPI, providerId: string): void {
-	removeProviderLocalProxyRoutes(providerId);
 	const wasRegistered = REGISTERED_PROVIDERS.delete(providerId);
 	if (wasRegistered) pi.unregisterProvider(providerId);
 }
@@ -253,7 +251,7 @@ async function reconcileAllFromState(
 	return warnings;
 }
 
-/** factory 阶段注册完整 provider 供模型选择使用，本地代理按请求启动。 */
+/** factory 阶段注册完整 provider 供模型选择使用，代理连接池按请求创建。 */
 export async function registerCatalogFromState(pi: ExtensionAPI, document: StateDocument): Promise<string[]> {
 	return reconcileAllFromState(pi, document);
 }

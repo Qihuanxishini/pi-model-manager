@@ -7,7 +7,8 @@ import { getClaudeCodeSessionId } from "./claude-code-compat.ts";
 import { applyCodexRequestHeaders } from "./codex-compat.ts";
 import { mergeModelRequestHeaders, resolveClientHeaderProfile } from "./presets/client-headers.ts";
 import { t } from "./i18n.ts";
-import { getProviderHttpProxyUrl, openTemporaryLocalProxyRoute } from "./local-proxy-service.ts";
+import { getProviderHttpProxyUrl, createProviderProxyScope } from "./provider-proxy.ts";
+import type { ProviderProxyScope } from "./provider-proxy.ts";
 import { appendUrlPath, resolveRuntimeBaseUrl, validateRequestBaseUrl } from "./runtime-base-url.ts";
 import type { ApiKind, StoredProvider } from "./types.ts";
 
@@ -22,7 +23,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 	const proxyUrl = provider.httpProxyEnabled ? getProviderHttpProxyUrl(provider) : undefined;
 
 	type StreamArgs = Parameters<Provider["streamSimple"]>;
-	const start = (stream: Provider["streamSimple"], simple: boolean, model: StreamArgs[0], context: StreamArgs[1], options: StreamArgs[2] = {}, onUpstreamRequest?: () => void) => {
+	const start = (stream: Provider["streamSimple"], simple: boolean, model: StreamArgs[0], context: StreamArgs[1], options: StreamArgs[2] = {}, onUpstreamRequest?: () => void, onProxyScope?: (scope: ProviderProxyScope) => void) => {
 		const endpoint = endpoints.get(model.id);
 		if (!endpoint || endpoint.api !== model.api) throw new Error(t("请求模型不属于当前接入配置：{modelId}", { modelId: model.id }));
 		validateRequestBaseUrl(endpoint.baseUrl);
@@ -79,58 +80,52 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 		if (!proxyUrl && !usesCodexHeaders && model.api !== "anthropic-messages" && !onUpstreamRequest) {
 			return stream(upstreamModel, context, options);
 		}
-		const wrapFetch = (fetchImpl: typeof fetch): typeof fetch => async (input, init) => {
-			let request = new Request(input, init);
-			if (model.api === "anthropic-messages") {
-				const url = new URL(request.url);
-				const sdkEndpoint = new URL(appendUrlPath(endpoint.baseUrl, "v1", "messages"));
-				if (url.origin !== sdkEndpoint.origin || url.pathname !== sdkEndpoint.pathname) {
-					throw new Error(t("Anthropic 请求路径与当前适配契约不符"));
+		const proxyScope = proxyUrl ? createProviderProxyScope(proxyUrl, options.signal) : undefined;
+		if (proxyScope) onProxyScope?.(proxyScope);
+		const wrapFetch = (fetchImpl: typeof fetch): typeof fetch => {
+			const send = proxyScope ? proxyScope.wrapFetch(fetchImpl) : fetchImpl;
+			return async (input, init) => {
+				let request = new Request(input, init);
+				if (model.api === "anthropic-messages") {
+					const url = new URL(request.url);
+					const sdkEndpoint = new URL(appendUrlPath(endpoint.baseUrl, "v1", "messages"));
+					if (url.origin !== sdkEndpoint.origin || url.pathname !== sdkEndpoint.pathname) {
+						throw new Error(t("Anthropic 请求路径与当前适配契约不符"));
+					}
+					// [喵喵喵]: 仅替换 SDK 明确追加的端点路径，保留 beta 等请求参数，不对 URL 做全局 /v1 替换。
+					url.pathname = new URL(appendUrlPath(endpoint.baseUrl, "messages")).pathname;
+					request = new Request(url, request);
+					if (endpoint.profile === "claude-code") {
+						// [喵喵喵]: 此时 Pi 已按正文能力生成 beta；显式配置及头钩子的 null 删除均优先于身份补充。
+						const explicitHeaderNames = new Set([
+							...endpoint.explicitHeaderNames,
+							...Object.keys(model.headers ?? {}).map((name) => name.toLowerCase()),
+							...Object.keys(options.headers ?? {}).map((name) => name.toLowerCase()),
+						]);
+						if (!explicitHeaderNames.has("anthropic-beta")) {
+							const betas = new Set((request.headers.get("anthropic-beta") ?? "").split(",").map((beta) => beta.trim()).filter(Boolean));
+							betas.add("claude-code-20250219");
+							request.headers.set("anthropic-beta", [...betas].join(","));
+						}
+						if (!explicitHeaderNames.has("x-claude-code-session-id")) {
+							// [喵喵喵]: 从已构造的 body 取会话 ID，避免重试或会话重置后读取全局状态造成头与 metadata 错配。
+							const payload: unknown = await request.clone().json().catch(() => undefined);
+							const sessionId = getClaudeCodeSessionId(payload);
+							if (sessionId) request.headers.set("x-claude-code-session-id", sessionId);
+						}
+					}
 				}
-				// [喵喵喵]: 仅替换 SDK 明确追加的端点路径，保留 beta 等请求参数，不对 URL 做全局 /v1 替换。
-				url.pathname = new URL(appendUrlPath(endpoint.baseUrl, "messages")).pathname;
-				request = new Request(url, request);
-				if (endpoint.profile === "claude-code") {
-					// [喵喵喵]: 此时 Pi 已按正文能力生成 beta；显式配置及头钩子的 null 删除均优先于身份补充。
+				if (usesCodexHeaders) {
+					// [喵喵喵]: options.headers 已经过宿主头钩子，null 删除也属于显式结果；只清理 SDK 在其后新增的默认指纹。
 					const explicitHeaderNames = new Set([
 						...endpoint.explicitHeaderNames,
-						...Object.keys(model.headers ?? {}).map((name) => name.toLowerCase()),
 						...Object.keys(options.headers ?? {}).map((name) => name.toLowerCase()),
 					]);
-					if (!explicitHeaderNames.has("anthropic-beta")) {
-						const betas = new Set((request.headers.get("anthropic-beta") ?? "").split(",").map((beta) => beta.trim()).filter(Boolean));
-						betas.add("claude-code-20250219");
-						request.headers.set("anthropic-beta", [...betas].join(","));
-					}
-					if (!explicitHeaderNames.has("x-claude-code-session-id")) {
-						// [喵喵喵]: 从已构造的 body 取会话 ID，避免重试或会话重置后读取全局状态造成头与 metadata 错配。
-						const payload: unknown = await request.clone().json().catch(() => undefined);
-						const sessionId = getClaudeCodeSessionId(payload);
-						if (sessionId) request.headers.set("x-claude-code-session-id", sessionId);
-					}
+					await applyCodexRequestHeaders(request, model.api as ApiKind, options.sessionId, explicitHeaderNames);
 				}
-			}
-			if (usesCodexHeaders) {
-				// [喵喵喵]: options.headers 已经过宿主头钩子，null 删除也属于显式结果；只清理 SDK 在其后新增的默认指纹。
-				const explicitHeaderNames = new Set([
-					...endpoint.explicitHeaderNames,
-					...Object.keys(options.headers ?? {}).map((name) => name.toLowerCase()),
-				]);
-				await applyCodexRequestHeaders(request, model.api as ApiKind, options.sessionId, explicitHeaderNames);
-			}
-			if (!proxyUrl) {
 				onUpstreamRequest?.();
-				return fetchImpl(request);
-			}
-			const route = await openTemporaryLocalProxyRoute(native.id, request.url, proxyUrl);
-			try {
-				onUpstreamRequest?.();
-				// [喵喵喵]: 经由本地代理转发时强制禁止自动跟随重定向，防止客户端绕过代理直连上游
-				return await fetchImpl(new Request(route.url, new Request(request, { redirect: "manual" })));
-			} finally {
-				// [喵喵喵]: 收到响应头时转发端已经取得路由；删除查找项不会中断已建立的 SSE 流。
-				route.close();
-			}
+				return send(request);
+			};
 		};
 		const onPayload = options.onPayload;
 		if (model.api === "google-generative-ai" && proxyUrl && onPayload) {
@@ -153,10 +148,21 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 	const wrap = (stream: Provider["streamSimple"], simple: boolean): Provider["streamSimple"] => (model, context, options = {}) => {
 		const rule = provider.managed && provider.api === "openai-responses" && model.api === "openai-responses" && provider.sessionRotation;
 		const turn = simple && rule && options.sessionId && takeRotationTurn(options.signal, options.sessionId);
-		if (!rule || !turn) return lazyStream(model, async () => start(stream, simple, model, context, options));
+		const proxyScopes = new Set<ProviderProxyScope>();
+		const closeProxyScopes = () => {
+			const active = [...proxyScopes];
+			proxyScopes.clear();
+			for (const scope of active) void scope.close().catch((error) => process.emitWarning(t("关闭接入代理失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager"));
+		};
+		const run = (onUpstreamRequest?: () => void) => start(stream, simple, model, context, options, onUpstreamRequest, (scope) => proxyScopes.add(scope));
+		if (!rule || !turn) return lazyStream(model, async () => run(), {
+			onEvent(event) { if (event.type === "done" || event.type === "error") closeProxyScopes(); },
+			onResult: closeProxyScopes,
+		}, options.signal);
 
 		let attempt: RotationAttempt | undefined;
 		const finish = () => {
+			closeProxyScopes();
 			const current = attempt;
 			attempt = undefined;
 			if (!current) return;
@@ -171,7 +177,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 			// [喵喵喵]: 只记实际发送次数；会话 ID、缓存键和上下文都由 Pi 自身管理。
 			attempt = await beginRotation(turn, native.id, rule, options.signal);
 			options.signal?.throwIfAborted();
-			return start(stream, simple, model, context, options, () => {
+			return run(() => {
 				const current = attempt;
 				if (!current) return;
 				try {

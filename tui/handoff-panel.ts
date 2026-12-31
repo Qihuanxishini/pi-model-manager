@@ -78,33 +78,62 @@ function centeredDivider(label: string, width: number): string {
 	return `${"─".repeat(left)}${label}${"─".repeat(remaining - left)}`;
 }
 
-export async function showRotationProgress(ctx: ExtensionContext, branch: string, progress: string[]): Promise<void> {
+type RotationSummary = {
+	heading: string;
+	handoffs: string;
+	provider?: string;
+	status: string;
+	requests?: string;
+	total?: string;
+	pending?: string;
+};
+
+export function rotationDetails({ provider, status, total, pending }: RotationSummary): string[] {
+	return [[provider, status].filter(Boolean).join(" · "), total, pending].filter((line): line is string => !!line);
+}
+
+export async function showRotationProgress(ctx: ExtensionContext, summary: RotationSummary): Promise<void> {
 	const seconds = 5;
-	const lines = [branch, ...progress].map(plainTerminalText);
+	const { heading, provider, status, requests, handoffs, total, pending } = summary;
+	const lines = [heading, ...rotationDetails(summary)].map(plainTerminalText);
 	const width = Math.min(60, Math.max(44, ...lines.map((line) => native.visibleWidth(line) + 4)));
 	await ctx.ui.custom<void>((tui, theme, _keys, done) => {
 		const target = focused(tui);
+		let closed = false;
+		// [喵喵喵]: Pi 重置界面时只调用 dispose，不会替命令结束 custom 的等待。
+		const close = () => {
+			if (closed) return;
+			closed = true;
+			clearTimeout(timer);
+			unsubscribe();
+			done();
+		};
 		const unsubscribe = ctx.ui.onTerminalInput((data) => {
 			if (native.isKeyRelease(data)) return;
 			const key = native.parseKey(data);
 			if (!key && data.startsWith("\x1b") && !data.startsWith("\x1b[200~")) return;
-			// [喵喵喵]: 只在原输入区消费关闭键。打字、粘贴或新弹出的对话框仍由 Pi 正常分发。
-			const consume = focused(tui) === target && (key === native.Key.escape || key === native.Key.enter);
-			done();
+			// [喵喵喵]: 读取进度时焦点可能已切到选择框，右键粘贴也可能绕过终端监听。
+			const consume = isEditor(target) && focused(tui) === target
+				&& (key === native.Key.escape || (key === native.Key.enter && !textOf(target)));
+			close();
 			return { consume };
 		});
-		const timer = setTimeout(done, seconds * 1000);
+		const timer = setTimeout(close, seconds * 1000);
 		return {
 			invalidate() {},
-			dispose() {
-				clearTimeout(timer);
-				unsubscribe();
-			},
+			dispose: close,
 			render(columns) {
-				if (columns < 6) return lines.map((line) => native.truncateToWidth(line, columns, "…"));
-				const inner = columns - 4;
+				const height = tui.terminal.rows;
+				const inner = Math.max(2, columns - 4);
+				const wrapped = lines.map((line) => native.wrapTextWithAnsi(line, inner));
+				if (columns < 6 || wrapped.flat().length + 2 > height) {
+					const primary = requests && native.visibleWidth(status) > columns ? requests : status;
+					return [theme.bold(primary), pending, t("交接 {count} 次", { count: handoffs }), total, provider && plainTerminalText(provider)]
+						.filter((line): line is string => !!line).slice(0, height)
+						.map((line) => native.truncateToWidth(line, columns, "…", true));
+				}
 				const edge = theme.fg("borderMuted", "│");
-				const rows = lines.flatMap((line, index) => native.wrapTextWithAnsi(line, inner).map((part) => {
+				const rows = wrapped.flatMap((parts, index) => parts.map((part) => {
 					const text = native.truncateToWidth(part, inner, "…", true);
 					return `${edge} ${index === 1 ? theme.bold(text) : text} ${edge}`;
 				}));

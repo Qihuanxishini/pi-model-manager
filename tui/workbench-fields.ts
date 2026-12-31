@@ -94,10 +94,10 @@ export function providerFields(draft: ProviderDraft, isNewProvider: boolean, pro
 		},
 	];
 	const proxy: WorkbenchRow[] = [
-		toggle("httpProxyEnabled", t("本机代理"), draft.httpProxyEnabled, (value) => {
+		toggle("httpProxyEnabled", t("接入代理"), draft.httpProxyEnabled, (value) => {
 			draft.httpProxyEnabled = value;
 			if (value && !draft.httpProxyUrl.trim()) draft.httpProxyUrl = DEFAULT_PROVIDER_HTTP_PROXY_URL;
-		}, ui("仅影响当前接入；关闭时直连上游。", "Only this provider; disabled means direct connections.")),
+		}, ui("仅影响当前接入；关闭时沿用 Pi 的网络设置。", "Only this provider; when off, use Pi’s network settings.")),
 		{ ...text("httpProxyUrl", t("代理地址"), "", (value) => {
 			if (!value) return;
 			if (draft.httpProxyEnabled) {

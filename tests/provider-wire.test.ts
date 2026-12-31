@@ -4,7 +4,7 @@ import { once } from "node:events";
 import test, { after } from "node:test";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { injectClaudeCodeMetadata, resetClaudeCodeMetadataSession } from "../claude-code-compat.ts";
-import { closeLocalProxyServer } from "../local-proxy-service.ts";
+import { closeProviderProxyAgents } from "../provider-proxy.ts";
 import { CODEX_CLI_CLIENT_HEADERS } from "../presets/builtin-client-headers.ts";
 import type { ApiKind, StateDocument, StoredProvider } from "../types.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -334,7 +334,7 @@ test("真实 Pi：客户端画像、协议 beta、跨 profile 切换及直连/�
 		}
 	} finally {
 		globalThis.fetch = originalFetch;
-		await closeLocalProxyServer();
+		await closeProviderProxyAgents();
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
@@ -498,6 +498,7 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 	const localUrl = `http://127.0.0.1:${(server.address() as any).port}`;
 	const originalFetch = globalThis.fetch;
 	globalThis.fetch = async (input, init) => {
+		if ((init as (RequestInit & { dispatcher?: unknown }) | undefined)?.dispatcher) return originalFetch(input, init);
 		const request = new Request(input, init);
 		const url = new URL(request.url);
 		if (url.hostname === "127.0.0.1") return originalFetch(request);
@@ -583,7 +584,7 @@ test("真实 Pi：四协议代理前后端点、业务头、payload 和 SSE 结�
 		assert.equal(captured.length, 8);
 	} finally {
 		globalThis.fetch = originalFetch;
-		await closeLocalProxyServer();
+		await closeProviderProxyAgents();
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
@@ -667,12 +668,12 @@ test("真实 Pi：Google 全档位按用户选择直传，不按模型 ID 或档
 				assert.equal(captured.at(-1).generationConfig.temperature, 0.42);
 			}
 			for (const returnReplacement of [false, true]) {
-				const requests: Request[] = [];
+				const requests: { request: Request; dispatcher: unknown }[] = [];
 				const hookFetch: typeof fetch = (input, init) => {
 					const request = new Request(input, init);
-					requests.push(request);
-					assert.equal(new URL(request.url).hostname, "127.0.0.1");
-					return fetch(request);
+					const dispatcher = (init as (RequestInit & { dispatcher?: unknown }) | undefined)?.dispatcher;
+					requests.push({ request, dispatcher });
+					return dispatcher ? fetch(request, { dispatcher } as RequestInit) : fetch(request);
 				};
 				const custom = await runtime.streamSimple(model, context as any, {
 					...(returnReplacement ? { reasoning: "high" as const } : {}),
@@ -685,8 +686,10 @@ test("真实 Pi：Google 全档位按用户选择直传，不按模型 ID 或档
 				}).result();
 				assert.equal(custom.stopReason, "stop", custom.errorMessage);
 				assert.equal(requests.length, 1);
-				assert.equal(new URL(requests[0]!.url).origin === localUrl, !httpProxyEnabled);
-				if (httpProxyEnabled) assert.equal(requests[0]!.redirect, "manual");
+				const sent = requests[0]!;
+				assert.equal(new URL(sent.request.url).origin, new URL(config.baseUrl).origin);
+				assert.equal(Boolean(sent.dispatcher), httpProxyEnabled);
+				if (httpProxyEnabled) assert.equal(sent.request.redirect, "manual");
 			}
 			const restricted = { ...model, thinkingLevelMap: { xhigh: null } };
 			const xhigh = await runtime.streamSimple(restricted, context as any, { reasoning: "xhigh" }).result();
@@ -725,7 +728,7 @@ test("真实 Pi：Google 全档位按用户选择直传，不按模型 ID 或档
 		assert.equal(captured.at(-1).generationConfig.thinkingConfig.thinkingLevel, "XHIGH");
 	} finally {
 		if (pi) unregisterManagedProvider(pi, id);
-		await closeLocalProxyServer();
+		await closeProviderProxyAgents();
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
@@ -789,7 +792,7 @@ test("真实 Pi：Gemini 草稿地址转换后经保存重载，发现与聊天�
 			unregisterManagedProvider(reloadedPi, id);
 		}
 	} finally {
-		await closeLocalProxyServer();
+		await closeProviderProxyAgents();
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
@@ -861,6 +864,7 @@ test("真实 Pi：四协议代理流可在结束前收到文本并取消，代�
 	const originalFetch = globalThis.fetch;
 	let directRequests = 0;
 	globalThis.fetch = async (input, init) => {
+		if ((init as (RequestInit & { dispatcher?: unknown }) | undefined)?.dispatcher) return originalFetch(input, init);
 		const request = new Request(input, init);
 		if (new URL(request.url).hostname === "127.0.0.1") return originalFetch(request);
 		directRequests += 1;
@@ -903,7 +907,7 @@ test("真实 Pi：四协议代理流可在结束前收到文本并取消，代�
 		unregisterManagedProvider(pi, "failure-wire");
 	} finally {
 		globalThis.fetch = originalFetch;
-		await closeLocalProxyServer();
+		await closeProviderProxyAgents();
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
@@ -926,9 +930,8 @@ test("真实 Pi：原生模型刷新同时更新端点、认证和混合协议�
 	await once(server, "listening");
 	const originalFetch = globalThis.fetch;
 	globalThis.fetch = async (input, init) => {
-		const request = new Request(input, init);
-		assert.equal(new URL(request.url).hostname, "127.0.0.1", "已开启接入代理的模型不得直连");
-		return originalFetch(request);
+		assert.ok((init as RequestInit & { dispatcher?: unknown }).dispatcher, "已开启接入代理的模型必须收到请求级 dispatcher");
+		return originalFetch(input, init);
 	};
 	const id = "refresh-wire";
 	const config: StoredProvider = {
@@ -992,7 +995,7 @@ test("真实 Pi：原生模型刷新同时更新端点、认证和混合协议�
 			session.dispose();
 		}
 		globalThis.fetch = originalFetch;
-		await closeLocalProxyServer();
+		await closeProviderProxyAgents();
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
