@@ -73,7 +73,7 @@ export function buildModelsPage(
 		summary: formatProviderSummaryLine(provider, state.requestHeaderProfiles),
 		empty: provider.nonChatModelCount
 			? ui("暂无对话模型 · 按 A 添加", "No chat models yet · Press A to add")
-			: ui("接入已保留，暂无模型 · 按 A 添加", "Connection kept, no models yet · Press A to add"),
+			: ui("接入已保存，暂无模型 · 按 A 添加", "Connection saved, no models yet · Press A to add"),
 		tableHeader: (width) => formatModelListHeader(provider, width, columns),
 		rows: [...provider.models].sort((a, b) => a.id.localeCompare(b.id)).map((model) => ({
 			id: model.id, label: model.id, searchText: `${model.id} ${model.name ?? ""}`,
@@ -102,7 +102,7 @@ export function buildHeadersPage(
 		return {
 			id: `builtin:${id}`, label: profile.name, searchText: `${id} ${profile.name} ${Object.keys(profile.headers).join(" ")}`,
 			format: (width) => formatHeaderProfileListRow(id, profile, providers.length, width),
-			description: `${ui("随插件更新 · 只读", "Follows plugin updates · Read-only")}\n${profile.headers["user-agent"]}\n${ui("使用接入", "Used by")}: ${providers.join(" · ") || ui("无", "None")}`,
+			description: `${ui("跟随插件更新 · 只读", "Follows plugin updates · Read-only")}\n${profile.headers["user-agent"]}\n${ui("使用方", "Used by")}: ${providers.join(" · ") || ui("无", "None")}`,
 			activate: () => actions.openBuiltin(id),
 		};
 	});
@@ -111,7 +111,7 @@ export function buildHeadersPage(
 		rows.push({
 			id, label: profile.name, searchText: `${id} ${profile.name} ${Object.keys(profile.headers).join(" ")}`,
 			format: (width) => formatHeaderProfileListRow(id, profile, providers.length, width),
-			description: `${id} · ${profile.name}\n${ui("使用接入", "Used by")}: ${providers.join(" · ") || ui("无", "None")}\n${Object.keys(profile.headers).join(", ")}`,
+			description: `${id} · ${profile.name}\n${ui("使用方", "Used by")}: ${providers.join(" · ") || ui("无", "None")}\n${Object.keys(profile.headers).join(", ")}`,
 			activate: () => actions.open(id),
 			actions: [{ key: "d", label: t("删除"), run: () => actions.remove(id) }],
 		});
@@ -130,7 +130,7 @@ export function buildBuiltinHeaderPage(id: BuiltInClientHeaderProfileId, back: A
 	return {
 		id: `builtin-header:${id}`, back, searchable: true,
 		title: `${getClientHeaderProfileLabel(id)} · ${ui("内置 · 只读", "Built-in · Read-only")}`,
-		summary: ui("直接使用插件定义，随插件更新；按 C 复制后自定义。", "Uses plugin definitions and follows updates; press C to customize a copy."),
+		summary: ui("直接使用插件内置内容，会随插件更新；按 C 复制后可自定义。", "Uses plugin definitions and follows updates; press C to customize a copy."),
 		rows: Object.entries(BUILTIN_HEADERS[id]).map(([name, value]) => ({ id: name, label: name, value, description: `${name}\n${value}` })),
 		actions: [{ key: "c", label: ui("复制为自定义", "Copy to custom"), run: copy }],
 	};
@@ -140,7 +140,7 @@ function modelOverrideWarning(override: unknown): string | undefined {
 	if (!isObjectRecord(override)) return undefined;
 	const fields = ["reasoning", "maxTokens", "contextWindow", "name", "input", "compat", "thinkingLevelMap", "inputLimits", "cost", "promptCache", "samplingParams", "samplingParamsByThinkingLevel"]
 		.filter((key) => override[key] != null);
-	if (fields.length) return ui("原生 modelOverrides 优先生效：", "Native modelOverrides take precedence: ") + fields.join(", ");
+	if (fields.length) return ui("模型自带 modelOverrides 会优先生效：", "The model's own modelOverrides take precedence: ") + fields.join(", ");
 }
 
 export function buildEditPage(
@@ -163,11 +163,11 @@ export function buildEditPage(
 		const { draft, originalId } = edit;
 		return {
 			...base,
-			title: originalId ? `${draft.providerId} / ${ui("接入设置", "Connection")}` : t("新建接入"),
+			title: originalId ? `${draft.providerId} / ${ui("接入配置", "Connection")}` : t("新建接入"),
 			rows: providerFields(draft, originalId === undefined, state.requestHeaderProfiles, () => { draft.apiKey = ""; }, {
 				visible: edit.keyVisible, toggle: () => { edit.keyVisible = !edit.keyVisible; },
 			}),
-			summary: ui("接入可单独保存，不要求配置模型。", "Save the connection independently; no model is required."),
+			summary: ui("可以只保存接入配置，不添加模型。", "Save the connection independently; no model is required."),
 			warning: originalId ? getProviderChangeWarnings(state.providers[originalId], draft).join("\n") || undefined : undefined,
 			actions: originalId ? [{ key: "a", label: t("添加模型"), run: actions.addModel }] : [],
 		};
@@ -180,8 +180,8 @@ export function buildEditPage(
 			rows: modelFields(draft, () => actions.discover(draft)),
 			warning: modelOverrideWarning(originalId && state.providers[draft.providerId]?.modelOverrides?.[originalId]),
 			summary: !draft.providerManaged && draft.api === "openai-responses"
-				? t("Fast mode 需要先接管该接入；请先保存接入配置。")
-				: `${formatApiShort(draft.api)} · ${ui("保存不切换当前模型", "Saving keeps the current model")}`,
+				? t("使用 Fast mode 前，请先保存接入配置。")
+				: `${formatApiShort(draft.api)} · ${ui("保存后不会切换当前模型", "Saving keeps the current model")}`,
 			actions: [],
 		};
 	}
@@ -190,7 +190,7 @@ export function buildEditPage(
 	return {
 		...base, rows,
 		title: `${t("请求头管理")} / ${edit.draft.profileName || t("自定义请求头")}`,
-		summary: ui(`使用接入：${providers.length}`, `Used by ${providers.length} providers`) + (providers.length ? ` · ${providers.join(" · ")}` : ""),
+		summary: ui(`使用方：${providers.length}`, `Used by ${providers.length} providers`) + (providers.length ? ` · ${providers.join(" · ")}` : ""),
 		actions: [
 			{ key: "a", label: ui("添加字段", "Add field"), run: () => {
 				actions.focus(NEW_HEADER_ROW);

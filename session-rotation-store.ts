@@ -141,7 +141,7 @@ export async function beginRotation(turn: RotationTurn, provider: string, rule: 
 			const attempt = withDatabase((db) => reserve(db, turn, provider, rule));
 			if (attempt) return attempt;
 		} catch (error) {
-			throw new Error(t("无法读取轮换进度：{error}", { error: formatUnknownError(error) }));
+			throw new Error(t("无法读取交接进度：{error}", { error: formatUnknownError(error) }));
 		}
 		await delay(100, undefined, { signal });
 	}

@@ -13,7 +13,7 @@ export const handoffLabels = {
 	completed: "已完成动作与结果",
 	remaining: "未完成任务与阻塞",
 	subagents: "子代理状态",
-	next: "下一步已获授权动作",
+	next: "下一步已授权操作",
 } as const satisfies Record<string, MessageKey>;
 const previewFields = new Map<string, MessageKey>(Object.entries(handoffLabels));
 const PREVIEW_BODY_LINES = 10;
@@ -344,7 +344,7 @@ function statusLine(theme: Theme, width: number, progress: string, stage: string
 export class HandoffPanel {
 	readonly messages: string[] = [];
 	cancelled = false;
-	private stage = t("正在整理交接摘要");
+	private stage = t("正在生成交接摘要");
 	private atBoundary = false;
 	private switching = false;
 	private commandHeld = false;
@@ -364,9 +364,9 @@ export class HandoffPanel {
 			return {
 				invalidate() {},
 				render: (width) => {
-					const stage = this.selector ? t("等待子代理接管选择") : this.stage;
+					const stage = this.selector ? t("等待子代理确认接管") : this.stage;
 					const lines = [statusLine(theme, width, progress, stage, this.messages.length)];
-					if (this.commandHeld) lines.push(theme.fg("warning", t("命令仍在输入框，请在交接后执行。")));
+					if (this.commandHeld) lines.push(theme.fg("warning", t("命令还在输入框里，请在交接完成后执行。")));
 					if (this.selector && this.editor?.getText()) lines.push(`> ${plainTerminalText(this.editor.getText())}`);
 					return lines.map((line) => native.truncateToWidth(line, width, "…"));
 				},

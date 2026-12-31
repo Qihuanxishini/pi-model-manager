@@ -144,7 +144,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		try {
 			cleanRotationProgress(ctx.sessionManager.getSessionId(), false, 3);
 		} catch (error) {
-			ctx.ui.notify(t("自动清理旧请求计数失败：{error}", { error: formatUnknownError(error) }), "warning");
+			ctx.ui.notify(t("自动清理旧交接记录失败：{error}", { error: formatUnknownError(error) }), "warning");
 		}
 	}
 
@@ -160,7 +160,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 	}
 
 	function blockSessionChange(ctx: ExtensionContext) {
-		ctx.ui.notify(t("自动交接进行中，已保留暂存消息；先按 Esc 取消交接。"), "warning");
+		ctx.ui.notify(t("正在自动交接，已保留暂存消息；请先按 Esc 取消交接。"), "warning");
 		return { cancel: true };
 	}
 
@@ -281,7 +281,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 		const canTransfer = await canTransferSubagents(pi);
 		if (busy(ctx) || !matches(ctx, selection)) return;
 		if (!canTransfer) {
-			if (!warned) ctx.ui.notify(t("自动交接已暂缓：子代理状态未知或仍有不可迁移的任务。"), "warning");
+			if (!warned) ctx.ui.notify(t("自动交接已暂缓：无法确认子代理状态，或还有任务无法转移。"), "warning");
 			warned = true;
 			return;
 		}
@@ -322,7 +322,7 @@ export function registerSessionHandoff(pi: ExtensionAPI, rotationCommand: string
 						if (Date.now() >= deadline) {
 							// [喵喵喵]: user_bash 没有完成事件，失败钩子也不会追加 bashExecution。超时后丢弃本次观察状态，避免永久阻塞后续交接。
 							bash = undefined;
-							ctx.ui.notify(t("未能确认手动命令结束，本次不切换会话。"), "warning");
+							ctx.ui.notify(t("无法确认手动命令是否结束，本次不切换会话。"), "warning");
 							return;
 						}
 						await delay(150);

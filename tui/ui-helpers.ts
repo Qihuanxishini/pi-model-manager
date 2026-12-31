@@ -91,7 +91,7 @@ function formatAuth(apiKey: string | undefined, details = false): Pick<FixedColu
 }
 
 function getProviderProxyText(provider: StoredProvider): string {
-	return provider.httpProxyEnabled ? t("代理") : ui("随 Pi", "Use Pi");
+	return provider.httpProxyEnabled ? t("代理") : ui("直连", "Direct");
 }
 
 function formatProviderHeaderProfile(
@@ -143,7 +143,7 @@ function getProviderListColumns(providerId: string, provider: StoredProvider | u
 	const api: FixedColumn = { text: provider ? formatApiShort(provider.api) : ui("协议", "Protocol"), width: 9 };
 	const models: FixedColumn = { text: provider ? String(provider.models.length) : ui("模型数", "Models"), width: 6, align: "right" };
 	const auth: FixedColumn = { ...(provider ? formatAuth(provider.apiKey) : { text: t("认证") }), width: 8 };
-	const proxy: FixedColumn = { text: provider ? getProviderProxyText(provider) : ui("路由", "Route"), width: 6 };
+	const proxy: FixedColumn = { text: provider ? getProviderProxyText(provider) : t("代理"), width: 6 };
 	const endpoint: FixedColumn = { text: provider ? redactUrlForDisplay(provider.baseUrl) : "Base URL", width: 24 };
 	const columns = [id, name, api, models, auth, proxy, endpoint];
 	const totalWidth = () => columns.reduce((sum, column) => sum + column.width, 0) + Math.max(0, columns.length - 1) * 2;
@@ -185,7 +185,7 @@ function getHeaderProfileColumns(id: string, profile: StoredRequestHeaderProfile
 	const name: FixedColumn = { text: profile?.name ?? t("名称"), width: 18 };
 	const identifier: FixedColumn = { text: profile ? id : "ID", width: 20 };
 	const fields: FixedColumn = { text: profile ? String(Object.keys(profile.headers).length) : t("字段"), width: 6, align: "right" };
-	const providers: FixedColumn = { text: profile ? String(usage) : t("使用接入"), width: 8, align: "right" };
+	const providers: FixedColumn = { text: profile ? String(usage) : ui("使用方", "Used by"), width: 8, align: "right" };
 	const columns = [name, identifier, fields, providers];
 	if (availableWidth < 58) columns.splice(1, 1);
 	name.width = Math.max(1, availableWidth - columns.slice(1).reduce((sum, column) => sum + column.width + 2, 0));
@@ -205,7 +205,7 @@ function formatModelNameCell(model: StoredModel): string {
 }
 
 function formatModelInputCell(model: StoredModel): string {
-	return model.input.includes("image") ? t("文本,视觉") : t("文本");
+	return model.input.includes("image") ? t("文本,图片") : t("文本");
 }
 
 function formatModelThinkingCell(model: StoredModel): string {
@@ -333,8 +333,8 @@ export function formatModelListRow(
 
 export function getApiChoices(): { id: ApiKind; label: string }[] {
 	const labels: Record<ApiKind, string> = {
-		"openai-responses": t("OpenAI Responses · 标准 instructions/input wire"),
-		"openai-completions": t("OpenAI Chat · 传统 chat/completions 兼容"),
+		"openai-responses": t("OpenAI Responses · 标准协议"),
+		"openai-completions": t("OpenAI Chat · 兼容 chat/completions"),
 		"anthropic-messages": t("Anthropic Messages · Claude / Claude Code 兼容"),
 		"google-generative-ai": t("Google Gemini · Gemini 原生 API"),
 	};

@@ -31,13 +31,13 @@ export function headerJsonField(draft: RequestHeaderProfileDraft): WorkbenchRow 
 
 export function headerFields(draft: RequestHeaderProfileDraft, select: (id: string) => void): WorkbenchRow[] {
 	const fields: WorkbenchRow[] = [
-		{ id: "profileName", label: ui("方案名称", "Profile name"), value: draft.profileName,
+		{ id: "profileName", label: ui("配置名称", "Profile name"), value: draft.profileName,
 			edit: { value: draft.profileName, apply: (value) => {
 				if (!value.trim()) throw new Error(t("请求头名称不能为空"));
 				draft.profileName = value.trim();
 			} } },
-		{ id: "profileId", label: ui("方案 ID", "Profile ID"), value: draft.profileId,
-			description: ui("自动生成，可修改；接入通过此 ID 引用方案。", "Generated automatically; editable. Providers reference this ID."),
+		{ id: "profileId", label: ui("配置 ID", "Profile ID"), value: draft.profileId,
+			description: ui("自动生成，可修改；接入通过此 ID 引用配置。", "Generated automatically; editable. Providers reference this ID."),
 			edit: { value: draft.profileId, apply: (value) => {
 				if (!value.trim()) throw new Error(t("请求头 ID 不能为空"));
 				if (!/^[A-Za-z0-9._-]+$/.test(value.trim())) throw new Error(t("请求头 ID 只能包含字母、数字、点、下划线和连字符"));

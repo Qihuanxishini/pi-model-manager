@@ -20,10 +20,10 @@ export function waitWithSignal<T>(operation: Promise<T>, signal: AbortSignal): P
 
 function validateModelId(id: string): string {
 	if (!id || id.length > MAX_MODEL_ID_LENGTH) {
-		throw new Error(t("上游模型 ID 长度必须为 1-{maxLength} 个字符", { maxLength: MAX_MODEL_ID_LENGTH }));
+		throw new Error(t("接入点模型 ID 长度必须为 1-{maxLength} 个字符", { maxLength: MAX_MODEL_ID_LENGTH }));
 	}
 	if (UNSAFE_TERMINAL_TEXT_PATTERN.test(id)) {
-		throw new Error(t("上游模型 ID 包含控制字符或终端转义序列，已拒绝显示"));
+		throw new Error(t("接入点模型 ID 包含控制字符或终端转义序列，已拒绝显示"));
 	}
 	return id;
 }
@@ -52,7 +52,7 @@ export function extractValidatedModelIds(envelope: unknown, api: ApiKind, pagina
 	const count = (pagination?.count ?? 0) + rawModels.length;
 	if (pagination) pagination.count = count;
 	if (count > MAX_MODEL_COUNT) {
-		throw new Error(t("上游返回 {count} 个模型，超过上限 {maxCount}", { count, maxCount: MAX_MODEL_COUNT }));
+		throw new Error(t("接入点返回 {count} 个模型，超过上限 {maxCount}", { count, maxCount: MAX_MODEL_COUNT }));
 	}
 	const ids = new Set<string>();
 	for (const model of rawModels) {

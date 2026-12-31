@@ -153,7 +153,7 @@ class WorkbenchController {
 				}, controller.signal), () => controller.abort());
 				if (this.window.disposed || outcome.status === "cancelled") return;
 				if (outcome.status === "failed") { this.window.notify(t("拉取失败：{error}", { error: outcome.message }), true); return; }
-				if (!outcome.modelIds.length) { this.window.notify(t("上游返回空列表")); return; }
+				if (!outcome.modelIds.length) { this.window.notify(t("接入点返回空列表")); return; }
 				modelIds = outcome.modelIds;
 				this.discoveredModels.set(draft.providerId, { signature, modelIds });
 			}
@@ -162,7 +162,7 @@ class WorkbenchController {
 				? { id, label: id, badge: ui("已添加", "Added"), tone: "muted" as const }
 				: { id, label: id });
 			const initial = draft.modelId || modelIds.find((id) => !existingIds.has(id)) || modelIds[0];
-			const result = await this.window.choose(t("上游模型列表"), options, initial, {
+			const result = await this.window.choose(t("接入点模型列表"), options, initial, {
 				searchable: true,
 				rank: sortModelIdsForSearch,
 				allowSave: true,
@@ -272,7 +272,7 @@ class WorkbenchController {
 		const fullId = getModelFullId(providerId, id);
 		if (!provider?.models.some((model) => model.id === id)) throw new Error(t("模型不存在：{fullId}", { fullId }));
 		const message = provider.modelOverrides && Object.hasOwn(provider.modelOverrides, id)
-			? ui("仅删除模型。保留接入和 modelOverrides；重新添加同名模型前需要先处理覆盖配置。", "Only the model is deleted. The provider and modelOverrides are kept. Resolve the override before reusing this ID.")
+			? ui("仅删除模型。保留接入和模型自带的 modelOverrides；重新添加同名模型前需要先处理覆盖配置。", "Only the model is deleted. The provider and the model's own modelOverrides are kept. Resolve the override before reusing this ID.")
 			: t("仅删除该模型，接入点与连接配置保留。");
 		if (!await this.window.confirm(t("删除模型 {modelId}", { modelId: id }), message, {
 			subject: fullId,
@@ -290,10 +290,10 @@ class WorkbenchController {
 		const subject = profile.name && profile.name !== id ? `${profile.name} (${id})` : id;
 		const message = providers.length > 0
 			? `${t("{count} 个接入点将改回“自动推荐”：", { count: providers.length })}\n${providers.join(" · ")}`
-			: t("当前没有接入点使用该方案。");
-		if (!await this.window.confirm(t("删除请求头方案"), message, {
+			: t("当前没有接入点使用该配置。");
+		if (!await this.window.confirm(t("删除请求头配置"), message, {
 			subject,
-			confirmLabel: t("确认删除请求头方案"),
+			confirmLabel: t("确认删除请求头配置"),
 			messageTone: providers.length > 0 ? "warning" : "muted",
 		})) return;
 		this.applyChange(await this.window.wait(ui("正在删除…", "Deleting…"), () => deleteRequestHeaderProfileConfiguration(this.pi, this.ctx, id, confirmed.document)));

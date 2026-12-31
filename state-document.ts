@@ -209,7 +209,7 @@ function validateUrl(url: string, label: string, errors: string[]): void {
 function validateHttpProxyUrl(url: string, errors: string[]): void {
 	try {
 		const parsed = new URL(url);
-		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") errors.push(t("代理地址目前只支持 http:// 或 https:// 代理"));
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") errors.push(t("代理地址只支持 http:// 或 https:// 开头"));
 		if (!parsed.hostname) errors.push(t("代理地址必须包含主机名"));
 	} catch {
 		errors.push(t("代理地址不是有效 URL"));
@@ -267,7 +267,7 @@ export function validateModelDraft(
 
 	const provider = document.providers[draft.providerId];
 	if (!provider) errors.push(t("接入配置不存在：{providerId}", { providerId: draft.providerId }));
-	if (provider && !provider.managed && draft.openAIServiceTier) errors.push(t("Fast mode 需要先接管该接入；请先保存接入配置。"));
+	if (provider && !provider.managed && draft.openAIServiceTier) errors.push(t("使用 Fast mode 前，请先保存接入配置。"));
 
 	if (!draft.baseUrl.trim()) errors.push(t("Base URL 不能为空"));
 	else validateUrl(draft.baseUrl.trim(), "Base URL", errors);
@@ -314,7 +314,7 @@ export function getProviderChangeWarnings(
 		changes.push(t("请求头"));
 	if ((current.httpProxyEnabled ?? false) !== draft.httpProxyEnabled
 		|| (current.httpProxyUrl?.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL) !== (draft.httpProxyUrl.trim() || DEFAULT_PROVIDER_HTTP_PROXY_URL)) {
-		changes.push(t("接入代理"));
+		changes.push(t("代理"));
 	}
 	if (changes.length === 0) return [];
 	return [t("将修改接入级配置：{changes}，会影响该接入下 {count} 个模型。", { changes: joinLocalizedList(changes), count: affected })];

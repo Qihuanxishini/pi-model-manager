@@ -6,9 +6,9 @@ English · [简体中文](./README.md)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/pi-model-manager?color=2f81f7)](https://www.npmjs.com/package/pi-model-manager)
 
-A TUI model and provider manager for [Pi](https://github.com/earendil-works/pi). It keeps Pi's native `models.json` as the single source of truth for model configuration while adding provider/model editing, client-header identities, proxy routing, and protocol compatibility controls.
+A TUI model and provider manager for [Pi](https://github.com/earendil-works/pi). It keeps Pi's native `models.json` as the single source of truth for model configuration while adding provider/model editing, client-header identities, proxy settings, and protocol compatibility controls.
 
-> This extension requires Pi `>=1.12.0 <2` and Node.js `22.x >=22.21.0` or `>=24.5.0`. Configuration locking on Windows requires PowerShell 7 (`pwsh`). Provider proxies are not supported under Bun.
+> This extension requires Pi `>=1.12.0 <2` and Node.js `22.x >=22.21.0` or `>=24.5.0`. Configuration locking on Windows requires PowerShell 7 (`pwsh`). Proxy is not supported under Bun.
 
 ## Management window
 
@@ -20,11 +20,11 @@ A TUI model and provider manager for [Pi](https://github.com/earendil-works/pi).
 | Full-width list | Providers, models, or settings; only one interactive list at a time |
 | Footer | Selected-item details or results, followed by this page's shortcuts |
 
-The window is capped at 128 columns and 32 rows. Short provider lists shrink to fit; long lists scroll. The home table shows the provider ID, name, protocol, model count, authentication method, and route. A dash (`—`) means the name matches the ID. On wide screens, the table includes the Base URL and the footer shows the header profile and auth header. Narrow screens move the URL to the footer and hide secondary columns and shortcut hints. Press `?` for full details and all available shortcuts. Hidden shortcuts still work.
+The window is capped at 128 columns and 32 rows. Short provider lists shrink to fit; long lists scroll. The home table shows the provider ID, name, protocol, model count, authentication method, and proxy. A dash (`—`) means the name matches the ID. On wide screens, the table includes the Base URL and the footer shows the header profile and auth header. Narrow screens move the URL to the footer and hide secondary columns and shortcut hints. Press `?` for full details and all available shortcuts. Hidden shortcuts still work.
 
 Short terminals reduce the detail area. Resizing preserves drafts and search without restarting discovery. Colors follow the Pi theme: a full-row highlight marks the selection, titles, selected rows, and shortcuts use bold text, and unsaved changes, success, and errors use semantic colors. Actual font size is controlled by the terminal.
 
-Provider settings are grouped into Connection, Authentication & headers, and Network proxy. OpenAI Chat places Protocol compatibility under Connection. Responses adds an Auto handoff group.
+Provider settings are grouped into Connection, Authentication & headers, and Proxy settings. OpenAI Chat places Protocol compatibility under Connection. Responses adds an Auto handoff group.
 
 Left/right adjusts enums, switches, and numeric presets. Text uses native Input directly in the selected row; header JSON uses the native multiline Editor in the same window. Pressing `Enter` on Base URL starts with an empty input for a new provider and preserves the current address for a saved provider. Cancelling input leaves the draft unchanged. API keys are masked by default; use `←` / `→` on the API key row to show/hide the configured value. Leaving the editor hides it again. Environment variables and commands are shown as references, never evaluated. `Enter` accepts a replacement; empty input keeps the value. Clearing a credential is a separate field action. Proxy URL editing starts empty and preserves the stored URL when left blank; it never pre-fills saved proxy credentials.
 
@@ -37,7 +37,7 @@ Saving keeps the current field open. If persistence succeeds but registry or run
 - Supports `openai-completions`, `openai-responses`, `anthropic-messages`, and `google-generative-ai`.
 - Choose Pi's standard default behavior or a `system`-role compatibility mode for OpenAI Chat providers.
 - Fetch model IDs from compatible upstream APIs or enter them manually.
-- Configure context window, maximum output, vision support, and reasoning support.
+- Configure context window, maximum output, image input, and reasoning support.
 - Choose Anthropic Adaptive Thinking or Legacy Thinking.
 - All protocols expose `minimal / low / medium / high / xhigh / max` and send the user's selected level by the same name (adjusting case when the protocol requires it). Availability is not restricted by model ID or existing `thinkingLevelMap`; the upstream service decides what it supports.
 - Select Standard, Fast (`priority`), or Ultrafast (`ultrafast`) service tiers per OpenAI Responses model.
@@ -106,9 +106,9 @@ pi install npm:pi-model-manager
 
    Letter shortcuts are case-insensitive and remain ordinary characters during text entry or search. `Home` / `End` jump to list boundaries, or move the text cursor during input. A saved provider form also offers `A` to add a model.
 
-4. Enter connection settings for a new provider and press `Ctrl+S`. Then press `A` to add a model: discovery starts immediately and opens the upstream model list. Press `Esc` to cancel discovery or dismiss the list and enter an ID manually. You can also return and add models later.
+4. Enter connection settings for a new provider and press `Ctrl+S`. Then press `A` to add a model: discovery starts immediately and opens the provider model list. Press `Esc` to cancel discovery or dismiss the list and enter an ID manually. You can also return and add models later.
 
-Provider, model, and header-profile edits are saved only with `Ctrl+S`, including directly from text inputs, multiline JSON, field options, upstream model lists, and template pickers. `Enter` only applies input or a selection to the draft. Leaving an editor, including jumping to Add model, discards changes made since the last save without a confirmation or an implicit save. Unsaved new objects are not created. While entering a field, `Esc` cancels only that input; press it again to leave the editor.
+Provider, model, and header-profile edits are saved only with `Ctrl+S`, including directly from text inputs, multiline JSON, field options, provider model lists, and template pickers. `Enter` only applies input or a selection to the draft. Leaving an editor, including jumping to Add model, discards changes made since the last save without a confirmation or an implicit save. Unsaved new objects are not created. While entering a field, `Esc` cancels only that input; press it again to leave the editor.
 
 Changed input shows Unsaved even before it is applied to the draft. Provider-wide impacts appear inline rather than requiring another confirmation when saving. A successful save shows Saved; validation or write failures retain the input and show an error. If persistence succeeds but subsequent synchronization has warnings, the status explicitly reports Saved with warnings; press `?` for full details. Deleting a saved provider, model, or header profile still requires a separate confirmation, which `Ctrl+S` does not accept. Language selection still takes effect immediately.
 
@@ -124,7 +124,7 @@ Each provider can define:
 - Provider-specific HTTP(S) proxy
 - Zero or more models
 
-Pressing `A` to add a model starts discovery automatically. Editing an existing model does not send a request automatically; choose Upstream model list to fetch on demand. Discovery sets a 10-second timeout and supports cancellation with `Esc`. However, Pi currently executes `!command` authentication/header commands synchronously: timeout and cancellation may be delayed during execution, so the limit is not a wall-clock guarantee including those commands. Discovery uses the same API root and configured credentials as chat, and distinguishes authentication failures, missing endpoints, rate limits, and upstream errors. Failure, empty results, or cancellation leave the add form open for manual ID entry. There is no automatic retry.
+Pressing `A` to add a model starts discovery automatically. Editing an existing model does not send a request automatically; choose Provider model list to fetch on demand. Discovery sets a 10-second timeout and supports cancellation with `Esc`. However, Pi currently executes `!command` authentication/header commands synchronously: timeout and cancellation may be delayed during execution, so the limit is not a wall-clock guarantee including those commands. Discovery uses the same API root and configured credentials as chat, and distinguishes authentication failures, missing endpoints, rate limits, and provider errors. Failure, empty results, or cancellation leave the add form open for manual ID entry. There is no automatic retry.
 
 Base URL represents the API root, to which the protocol endpoint is appended. For example, Anthropic with `https://gw.example.com/xxx` uses `/xxx/messages` for chat and `/xxx/models` for discovery. When entering a URL or switching protocols in the provider editor, a bare domain gets `/v1` for OpenAI / Anthropic or `/v1beta` for Gemini, including custom gateway domains. Gemini converts a final `/v1` path segment to `/v1beta`; switching from Gemini back to OpenAI / Anthropic converts a final `/v1beta` to `/v1`. The host, port, and path prefix are preserved, as are other explicit paths such as `/custom`, `/v1alpha`, and `/v2`.
 
@@ -132,7 +132,7 @@ The converted URL appears immediately in the form and, once saved, is shared by 
 
 Standard Anthropic endpoints are converted to Pi's native SDK representation in `models.json`, so they also work without the extension. Custom version paths use private `state.json` metadata and require the extension's transport adapter. Toggling the proxy changes only the transport route, preserving the final endpoint, application headers, and payload. Proxy failures are reported.
 
-Proxy egress uses Node's request-level `ProxyAgent`. Each chat and each model-discovery operation owns an isolated proxy scope; discovery pagination and sequential retries within that operation can reuse connections, while cancelling one operation cannot affect another operation for the same provider. The scope destroys its Agent and aborts CONNECT/upstream TLS setup when the operation ends or is cancelled; session shutdown also reclaims every remaining in-flight proxy scope.
+Proxy egress uses Node's request-level `ProxyAgent`. Each chat and each model-discovery operation owns an isolated proxy scope; discovery pagination and sequential retries within that operation can reuse connections, while cancelling one operation cannot affect another operation for the same provider. The scope destroys its Agent and aborts CONNECT/provider TLS setup when the operation ends or is cancelled; session shutdown also reclaims every remaining in-flight proxy scope.
 
 ### Responses auto handoff
 
@@ -151,8 +151,8 @@ In `/model-manager` → Edit provider → Auto handoff → Handoff mode, use `�
 | Command | Action |
 | --- | --- |
 | `/model-manager-session-rotation` | Show auto handoffs on this branch and the current provider's request count and target. The terminal popup closes after 5 seconds or when you press Esc or Enter. A range is shown until the first random draw. A historical total is shown only if it differs from the count. |
-| `/model-manager-session-rotation-clean` | Confirm removal of rotation records inactive for 30 days in other sessions. |
-| `/model-manager-session-rotation-clean all` | Confirm removal of rotation records for all sessions, including this one. |
+| `/model-manager-session-rotation-clean` | Confirm removal of handoff records inactive for 30 days in other sessions. |
+| `/model-manager-session-rotation-clean all` | Confirm removal of handoff records for all sessions, including this one. |
 
 Each handoff summary received in a new session increments the branch count. This count stays in local summary metadata and is not sent to the model. Manual forks inherit the count without incrementing it. Older summaries without a count give a lower bound ("at least N").
 
@@ -172,7 +172,7 @@ Use **Standard · Pi default** first. Select **Compatible · system** only when 
 Model capabilities include:
 
 - Display name
-- Vision support (text only, or text + image input)
+- Image input (text only, or text + image input)
 - Reasoning support
 - Anthropic Adaptive/Legacy Thinking
 - OpenAI Responses Standard / Fast / Ultrafast service tiers
@@ -186,13 +186,13 @@ For managed providers using `openai-responses`, the model editor shows **Fast mo
 
 | Tier | Request behavior |
 | --- | --- |
-| Standard | Default; does not inject `service_tier`, leaving the upstream default policy unchanged |
+| Standard | Default; does not inject `service_tier`, leaving the provider default policy unchanged |
 | Fast | Injects `service_tier: "priority"` |
 | Ultrafast | Injects `service_tier: "ultrafast"` |
 
 An explicit `service_tier` already present in the request takes precedence and is not overwritten. Standard does not force `service_tier: "default"`; switching back to Standard does not remove a value explicitly set by the caller. Existing Fast settings remain `priority`.
 
-Fast and Ultrafast require support from the upstream service, account, and model, and may incur additional charges. The extension only injects request parameters; it does not detect the tier ultimately served or billed. Refer to the upstream response and billing records.
+Fast and Ultrafast require support from the provider, account, and model, and may incur additional charges. The extension only injects request parameters; it does not detect the tier ultimately served or billed. Refer to the provider response and billing records.
 
 ## Client-header profiles
 
@@ -230,7 +230,7 @@ Built-in identity headers are not copied into `models.json`; native paths withou
 | `~/.pi/agent/extensions/pi-model-manager/state.json` | Private metadata such as header choices, custom profiles, proxy switches, Responses service tiers and handoff rules, and Anthropic custom endpoint markers |
 | `~/.pi/agent/extensions/pi-model-manager/session-rotation.sqlite` | Created on demand. Keeps only current progress and temporary in-flight reservations per session and provider, not ID history or chat content. |
 
-The extension generates client headers, proxy routes, and dynamic registrations only for explicitly managed providers. Ownership requires both a managed ID in `state.json` and a `piModelManager.managed` marker on the Provider node in `models.json`; this prevents a deleted Provider ID from silently taking ownership of an unrelated native Provider that later reuses the same ID. Native providers without this ownership evidence remain unmanaged: saving unrelated settings does not rewrite their existing headers or unknown native fields. Built-in Pi providers cannot be edited or deleted through this extension.
+The extension generates client headers, proxy settings, and dynamic registrations only for explicitly managed providers. Ownership requires both a managed ID in `state.json` and a `piModelManager.managed` marker on the Provider node in `models.json`; this prevents a deleted Provider ID from silently taking ownership of an unrelated native Provider that later reuses the same ID. Native providers without this ownership evidence remain unmanaged: saving unrelated settings does not rewrite their existing headers or unknown native fields. Built-in Pi providers cannot be edited or deleted through this extension.
 
 Plugin configuration writes are serialized with a cross-process lock, and `enabledModels` also honors Pi's `proper-lockfile` lock. An intent journal makes the `models.json` / `state.json` pair recoverable after interruption, and readers reject an in-progress half-written pair. External editors do not honor these locks, so content hashes are still checked before saving; an external change cancels the save instead of being overwritten.
 
@@ -255,8 +255,8 @@ ${ANTHROPIC_API_KEY}
 Additional considerations:
 
 - Custom client headers are not a credential store.
-- Enabling a provider proxy routes that provider's requests through the configured proxy URL.
-- Model discovery sends a network request to the configured upstream endpoint.
+- Enabling the proxy routes that provider's requests through the configured proxy URL.
+- Model discovery sends a network request to the configured provider endpoint.
 - The repository ignores `state.json`, runtime logs, request captures, and other machine-specific files.
 
 ## Compatibility

@@ -507,7 +507,7 @@ export class ModelManagerWindow implements Component, Focusable {
 	}
 
 	private hints(view: WorkbenchView, list = this.currentRows(view), scrollableMessage = false): [string, string][] {
-		if (this.editing) return [[this.editing.multiline ? "Ctrl+Enter" : "Enter", ui("完成输入", "Apply input")], ...(this.editing.pair ? [["Tab", ui("名称/值", "Name/value")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ["Esc", ui("取消字段", "Cancel field")]];
+		if (this.editing) return [[this.editing.multiline ? "Ctrl+Enter" : "Enter", ui("完成编辑", "Apply input")], ...(this.editing.pair ? [["Tab", ui("名称/值", "Name/value")] as [string, string]] : []), ...(view.page.save ? [["Ctrl+S", ui("保存", "Save")] as [string, string]] : []), ["Esc", ui("取消编辑", "Cancel field")]];
 		if (this.picker) {
 			if (this.picker.confirmMode) {
 				const enterLabel = this.picker.selected === "cancel" ? ui("取消操作", "Cancel") : ui("确认删除", "Confirm delete");
@@ -560,7 +560,7 @@ export class ModelManagerWindow implements Component, Focusable {
 		const view = this.getView();
 		const height = Math.max(1, Math.min(32, this.tui.terminal.rows - 2));
 		this.tooSmall = width < 24 || height < 8;
-		if (this.tooSmall) return [native.truncateToWidth(ui("请放大终端 · Esc 返回", "Enlarge terminal · Esc back"), width)];
+		if (this.tooSmall) return [native.truncateToWidth(ui("终端窗口太小，请放大 · Esc 返回", "Enlarge terminal · Esc back"), width)];
 		const inner = width - 4;
 		const confirming = this.picker?.confirmMode;
 		const home = !this.picker && !this.busy && view.page.id === "providers";

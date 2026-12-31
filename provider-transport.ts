@@ -73,7 +73,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 				options = { ...options, headers: { ...headers, "User-Agent": userAgent } };
 			}
 		} else if (model.api !== "openai-completions" && model.api !== "openai-responses" && model.api !== "anthropic-messages") {
-			if (proxyUrl) throw new Error(t("该协议尚不支持接入级代理：{api}", { api: model.api }));
+			if (proxyUrl) throw new Error(t("该协议暂不支持设置代理：{api}", { api: model.api }));
 			return stream(upstreamModel, context, options);
 		}
 		const usesCodexHeaders = model.api !== "google-generative-ai" && endpoint.profile === "codex-cli";
@@ -152,7 +152,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 		const closeProxyScopes = () => {
 			const active = [...proxyScopes];
 			proxyScopes.clear();
-			for (const scope of active) void scope.close().catch((error) => process.emitWarning(t("关闭接入代理失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager"));
+			for (const scope of active) void scope.close().catch((error) => process.emitWarning(t("关闭代理失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager"));
 		};
 		const run = (onUpstreamRequest?: () => void) => start(stream, simple, model, context, options, onUpstreamRequest, (scope) => proxyScopes.add(scope));
 		if (!rule || !turn) return lazyStream(model, async () => run(), {
@@ -170,7 +170,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 				current.finish();
 			} catch (error) {
 				// [喵喵喵]: 已结束或已发出的回复不能因本地写盘失败而触发上游重试。
-				process.emitWarning(t("保存轮换进度失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager");
+				process.emitWarning(t("保存交接进度失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager");
 			}
 		};
 		return lazyStream(model, async () => {
@@ -183,7 +183,7 @@ export function createProviderTransport(native: Provider, provider: StoredProvid
 				try {
 					current.recordRequest();
 				} catch (error) {
-					process.emitWarning(t("保存轮换进度失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager");
+					process.emitWarning(t("保存交接进度失败：{error}", { error: formatUnknownError(error) }), "pi-model-manager");
 				}
 			});
 		}, {

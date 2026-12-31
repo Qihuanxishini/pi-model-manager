@@ -98,7 +98,7 @@ async function requestModelPage(
 		const reason = response.status === 401 || response.status === 403 ? t("认证失败，请检查 API key 和认证头")
 			: response.status === 404 ? t("模型列表接口不存在，可继续手动添加模型")
 			: response.status === 429 ? t("模型列表请求被限流，请稍后重试")
-			: response.status >= 500 ? t("模型列表上游服务异常") : t("模型列表请求失败");
+			: response.status >= 500 ? t("接入点服务异常") : t("模型列表请求失败");
 		throw new Error(`${reason} (HTTP ${response.status}): ${redactSensitiveText(text, redactionSecrets).slice(0, 240)}`);
 	}
 	return JSON.parse(text);
@@ -203,7 +203,7 @@ export async function fetchModelIds(
 	else cancellationSignal?.addEventListener("abort", cancel, { once: true });
 	const timeout = setTimeout(() => {
 		timedOut = true;
-		controller.abort(new Error(t("模型列表请求总计超时（10 秒）")));
+		controller.abort(new Error(t("拉取模型列表超时（10 秒）")));
 	}, MODEL_LIST_TIMEOUT_MS);
 	const redactionSecrets = [
 		params.apiKey.trim(),
@@ -216,7 +216,7 @@ export async function fetchModelIds(
 	} catch (error) {
 		if (cancellationSignal?.aborted) return { status: "cancelled" };
 		const message = timedOut
-			? t("模型列表请求总计超时（10 秒）")
+			? t("拉取模型列表超时（10 秒）")
 			: redactSensitiveText(formatUnknownError(error), redactionSecrets);
 		return { status: "failed", message };
 	} finally {

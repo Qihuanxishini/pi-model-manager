@@ -39,7 +39,7 @@ async function rotationSummary(ctx: ExtensionCommandContext) {
 	return {
 		...branch, provider, requests, status: t("已发请求 {requests}", { requests }),
 		total: active && active.total !== active.used ? t("累计请求 {total}", { total: active.total }) : undefined,
-		pending: active && active.used >= active.target ? t("等待安全交接") : undefined,
+		pending: active && active.used >= active.target ? t("等待交接时机") : undefined,
 	};
 }
 
@@ -60,7 +60,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 		}
 	} catch (error) {
 		configurationBlocked = true;
-		startupErrors.push(t("读取/注册模型配置失败：{error}", { error: formatUnknownError(error) }));
+		startupErrors.push(t("读取或注册模型配置失败：{error}", { error: formatUnknownError(error) }));
 	}
 
 	const requestPipeline = createRequestPipeline();
@@ -80,7 +80,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 			}
 		} catch (error) {
 			configurationBlocked = true;
-			errors.push(t("读取/注册模型配置失败：{error}", { error: formatUnknownError(error) }));
+			errors.push(t("读取或注册模型配置失败：{error}", { error: formatUnknownError(error) }));
 		}
 		for (const error of new Set(errors)) {
 			ctx.ui.notify(`[pi-model-manager] ${error}`, "error");
@@ -94,7 +94,7 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 	});
 
 	pi.registerCommand("model-manager", {
-		description: t("模型接入与请求配置 / Model and provider settings"),
+		description: t("管理模型接入与请求配置"),
 		handler: async (_args, ctx) => {
 			if (ctx.mode !== "tui") {
 				ctx.ui.notify(t("/model-manager 需要 TUI 交互模式"), "error");
@@ -114,13 +114,13 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 				if (ctx.mode === "tui") await showRotationProgress(ctx, summary);
 				else ctx.ui.notify(`${summary.heading}\n${rotationDetails(summary).join(" · ")}`, "info");
 			} catch (error) {
-				ctx.ui.notify(t("无法读取轮换进度：{error}", { error: formatUnknownError(error) }), "error");
+				ctx.ui.notify(t("无法读取交接进度：{error}", { error: formatUnknownError(error) }), "error");
 			}
 		},
 	});
 
 	pi.registerCommand("model-manager-session-rotation-clean", {
-		description: t("清理 30 天前的轮换记录，加 all 清理全部"),
+		description: t("清理 30 天前的交接记录；加 all 清理全部"),
 		handler: async (args, ctx) => {
 			if (!ctx.hasUI) return;
 			const all = args.trim() === "all";
@@ -128,13 +128,13 @@ export default async function modelManagerExtension(pi: ExtensionAPI): Promise<v
 				ctx.ui.notify(t("用法：/model-manager-session-rotation-clean [all]"), "error");
 				return;
 			}
-			const title = all ? t("清理所有会话的轮换记录，包括当前会话？") : t("清理其他会话中 30 天未更新的轮换记录？");
-			if (!await ctx.ui.confirm(title, t("跳过正在请求的记录。清理后重新计数，不删除聊天或配置。"))) return;
+			const title = all ? t("清理所有会话的交接记录，包括当前会话？") : t("清理其他会话中 30 天未更新的交接记录？");
+			if (!await ctx.ui.confirm(title, t("正在请求的会话会跳过。清理后重新计数，不会删除聊天或配置。"))) return;
 			try {
 				const count = cleanRotationProgress(ctx.sessionManager.getSessionId(), all);
-				ctx.ui.notify(t("已清理 {count} 条轮换记录。", { count }), "info");
+				ctx.ui.notify(t("已清理 {count} 条交接记录。", { count }), "info");
 			} catch (error) {
-				ctx.ui.notify(t("清理轮换记录失败：{error}", { error: formatUnknownError(error) }), "error");
+				ctx.ui.notify(t("清理交接记录失败：{error}", { error: formatUnknownError(error) }), "error");
 			}
 		},
 	});

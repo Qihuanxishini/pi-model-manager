@@ -27,7 +27,7 @@ function createProxyAgent(proxyUrl: string, operationSignal?: AbortSignal): Prox
 		throw new Error(t("代理地址无效：{url}", { url: redactUrlForDisplay(normalized) }));
 	}
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-		throw new Error(t("代理地址目前只支持 http:// 或 https:// 代理"));
+		throw new Error(t("代理地址只支持 http:// 或 https:// 开头"));
 	}
 	if (!parsed.hostname) throw new Error(t("代理地址必须包含主机名"));
 	parsed.hash = "";
@@ -111,7 +111,7 @@ export function createProviderProxyScope(proxyUrl: string, operationSignal?: Abo
 					// Reject malformed redirects without reflecting their raw value.
 				}
 				await cancelResponseBody(response);
-				return new Response(t("代理安全拦截：上游返回了重定向至 {target}，已拒绝跟随", { target }), {
+				return new Response(t("已拦截重定向：接入点要求跳转到 {target}，没有跟随", { target }), {
 					status: 502,
 					headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff" },
 				});
